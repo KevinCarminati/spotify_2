@@ -1,9 +1,12 @@
 """Configuração (config.json) e sessão (lista, fila, música e tempo ao reabrir)."""
 import json
 import os
+import shutil
+from tkinter import messagebox
 
 import pygame
 
+from ..biblioteca import Biblioteca
 from ..constants import CONFIG_DIR, CONFIG_FILE, DUPLICATES, FAVORITES, LIBRARY
 from ..track import Track
 from ..utils import atomic_write, fmt_time, norm
@@ -19,6 +22,36 @@ class SessionMixin:
         except Exception:
             return {}
 
+    # chaves que saíram do config.json e foram para o banco (biblioteca.db)
+    DB_KEYS = ("playlists", "favorites", "session")
+
+    def open_database(self):
+        """Abre o banco da biblioteca. Na primeira vez, traz playlists, favoritas e sessão
+        do config.json (guardando uma cópia dele antes) e tira essas chaves de lá."""
+        try:
+            self.db = Biblioteca()
+            if not self.db.migrated():
+                if any(k in self.cfg for k in self.DB_KEYS) and os.path.exists(CONFIG_FILE):
+                    backup = os.path.join(CONFIG_DIR, "config.antes-do-banco.json")
+                    if not os.path.exists(backup):
+                        shutil.copy2(CONFIG_FILE, backup)
+                self.db.migrate_from_config(self.cfg)
+                for k in self.DB_KEYS:
+                    self.cfg.pop(k, None)
+                self.write_config()
+            return self.db.load_lists()
+        except Exception as e:
+            messagebox.showerror(
+                "Banco de dados",
+                f"Não foi possível abrir o banco da biblioteca:\n{e}\n\n"
+                "O app vai fechar para não perder suas playlists. O arquivo fica em:\n"
+                + os.path.join(CONFIG_DIR, "biblioteca.db"))
+            raise SystemExit(1)
+
+    def write_config(self):
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        atomic_write(CONFIG_FILE, json.dumps(self.cfg, ensure_ascii=False, indent=2))
+
     def current_size(self):
         """Tamanho atual da janela (None se maximizada ou ainda não exibida)."""
         try:
@@ -30,17 +63,21 @@ class SessionMixin:
             return None
 
     def save_config(self):
+        """Preferências no config.json; playlists, favoritas e sessão no banco."""
         try:
-            os.makedirs(CONFIG_DIR, exist_ok=True)
             size = self.current_size()
             if size:
                 self.cfg["win_size"] = size
-            self.cfg.update(folder=self.folder, playlists=self.playlists,
-                            volume=int(self.vol), theme=self.mode,
-                            favorites=self.favorites, session=self.session_data())
-            atomic_write(CONFIG_FILE, json.dumps(self.cfg, ensure_ascii=False, indent=2))
+            self.cfg.update(folder=self.folder, volume=int(self.vol), theme=self.mode)
+            self.write_config()
         except Exception as e:
             print("Erro ao salvar config:", e)
+        try:
+            self.db.save_folder(self.folder)
+            self.db.save_lists(self.playlists, self.favorites)
+            self.db.save_session(self.session_data())
+        except Exception as e:
+            print("Erro ao salvar no banco:", e)
 
     # ----------------------------------------------------------- sessão
     def session_data(self):
@@ -55,7 +92,7 @@ class SessionMixin:
 
     def restore_session(self):
         """Reabre a lista, a música e o tempo de onde parou (em pausa)."""
-        s = self.cfg.get("session") or {}
+        s = self.db.load_session()
         try:
             self.shuffle_on = bool(s.get("shuffle", False))
             self.repeat_mode = int(s.get("repeat", 0)) % 3

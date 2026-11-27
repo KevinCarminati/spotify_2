@@ -31,6 +31,7 @@ class LayoutMixin:
         self.build_sidebar(body)
         self.build_main(body)
         self.build_lyrics(body)
+        self.build_settings(body)
         self.build_player()
         self.config_tags()
         self.update_theme_btn()
@@ -57,7 +58,10 @@ class LayoutMixin:
         self.side_list = self.reg(tk.Frame(side), bg="panel")
         self.side_list.pack(fill="both", expand=True, pady=4)
         self.make_btn(side, "Nova playlist", lambda: self.new_playlist(open_it=True),
-                      icon="plus").pack(fill="x", padx=12, pady=12)
+                      icon="plus").pack(fill="x", padx=12, pady=(12, 6))
+        # "Configurações" fica sempre embaixo (redesenhada junto com a lista, em refresh_side)
+        self.side_bottom = self.reg(tk.Frame(side), bg="panel")
+        self.side_bottom.pack(fill="x", pady=(0, 8))
 
     def build_main(self, body):
         main = self.reg(tk.Frame(body), bg="bg")

@@ -48,6 +48,10 @@ class PlaylistsMixin:
             messagebox.showerror("Playlist", "Já existe uma playlist com esse nome.")
             return
         self.playlists = {(new if k == name else k): v for k, v in self.playlists.items()}
+        try:
+            self.db.rename_playlist(name, new)  # mantém o ID da playlist
+        except Exception as e:
+            print("Erro ao renomear no banco:", e)
         if self.current_view == name:
             self.current_view = new
             self.hdr_title = new

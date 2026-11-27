@@ -23,10 +23,15 @@ class LibraryMixin:
             self.load_folder()
 
     def load_folder(self):
+        self.find_moved_files()  # antes de registrar os nomes novos da pasta
         if not self.folder or not os.path.isdir(self.folder):
             return
         files = [os.path.join(self.folder, f) for f in os.listdir(self.folder)
                  if os.path.splitext(f)[1].lower() in AUDIO_EXTS and not f.startswith(".tmp_")]
+        try:
+            self.db.register(files)  # toda música da pasta ganha um ID (o celular usa)
+        except Exception as e:
+            print("Erro ao registrar as músicas no banco:", e)
         tracks = [Track(p) for p in files]
         tracks.sort(key=lambda t: (int(t.old_num) if t.old_num else 10 ** 12, t.title.lower()))
         self.library[:] = tracks
@@ -119,7 +124,25 @@ class LibraryMixin:
         self.save_config()
         self.load_folder()
 
-    def update_playlist_paths(self, mapping):
+    def find_moved_files(self):
+        """Músicas das playlists renomeadas ou movidas pelo Explorer: o banco as reconhece
+        pelo conteúdo e as listas passam a usar o caminho novo. Devolve (achadas, faltando)."""
+        try:
+            found, missing = self.db.relocate_missing([self.folder])
+        except Exception as e:
+            print("Erro ao procurar arquivos movidos:", e)
+            return 0, 0
+        if found:
+            self.update_playlist_paths(found, in_db=False)
+            self.save_config()
+        return len(found), missing
+
+    def update_playlist_paths(self, mapping, in_db=True):
+        if in_db:  # o ID da música continua o mesmo; só o caminho guardado muda
+            try:
+                self.db.renamed(mapping)
+            except Exception as e:
+                print("Erro ao atualizar o banco:", e)
         for name, paths in self.playlists.items():
             self.playlists[name] = [mapping.get(norm(p), p) for p in paths]
         self.favorites = [mapping.get(norm(p), p) for p in self.favorites]

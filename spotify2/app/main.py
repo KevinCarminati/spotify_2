@@ -23,6 +23,7 @@ from .player import PlayerMixin
 from .playlists import PlaylistsMixin
 from .reorder import ReorderMixin
 from .session import SessionMixin
+from .settings import SettingsMixin
 from .system import SystemMixin
 from .theme import ThemeMixin
 from .views import ViewsMixin
@@ -30,7 +31,7 @@ from .views import ViewsMixin
 
 class App(SessionMixin, ThemeMixin, LayoutMixin, LibraryMixin, ViewsMixin, ReorderMixin,
           PlaylistsMixin, EditingMixin, DuplicatesMixin, PlayerMixin, LyricsMixin, LyricsSearchMixin,
-          LyricsEditorMixin, TranslationMixin, SystemMixin, tk.Tk):
+          LyricsEditorMixin, TranslationMixin, SettingsMixin, SystemMixin, tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(APP_NAME)
@@ -52,6 +53,7 @@ class App(SessionMixin, ThemeMixin, LayoutMixin, LibraryMixin, ViewsMixin, Reord
         self.ffb = "Segoe UI Semibold" if (self.ff == "Segoe UI" and "Segoe UI Semibold"
                                            in tkfont.families(self)) else None
         self.cfg = self.load_config()
+        self.db = None
         self.mode = self.cfg.get("theme", "dark")
         if self.mode not in PALETTES:
             self.mode = "dark"
@@ -59,7 +61,8 @@ class App(SessionMixin, ThemeMixin, LayoutMixin, LibraryMixin, ViewsMixin, Reord
         self.reg_list = []
 
         self.folder = self.cfg.get("folder", "")
-        self.playlists = self.cfg.get("playlists", {})
+        # playlists, favoritas e sessão ficam no banco (biblioteca.db), com ID fixo por música
+        self.playlists, self.favorites = self.open_database()
         self.library = []
         self.items = self.library
         self.current_view = LIBRARY
@@ -77,7 +80,6 @@ class App(SessionMixin, ThemeMixin, LayoutMixin, LibraryMixin, ViewsMixin, Reord
         self.media_q = queue.Queue()
         self.press_col = ""
         self.last_play_click = 0.0
-        self.favorites = list(self.cfg.get("favorites", []))
         self.fav_set = {norm(p) for p in self.favorites}
         self.dup_paths = None  # resultado da busca por duplicadas (None = ainda não buscou)
         self.dup_map = {}      # caminho -> número do grupo
@@ -134,6 +136,7 @@ class App(SessionMixin, ThemeMixin, LayoutMixin, LibraryMixin, ViewsMixin, Reord
         if self.folder and os.path.isdir(self.folder):
             self.load_folder()
         else:
+            self.find_moved_files()
             self.show_view(LIBRARY)
             self.after(300, self.choose_folder)
 
@@ -172,4 +175,6 @@ class App(SessionMixin, ThemeMixin, LayoutMixin, LibraryMixin, ViewsMixin, Reord
             pygame.mixer.quit()
         except Exception:
             pass
+        if self.db:
+            self.db.close()
         self.destroy()

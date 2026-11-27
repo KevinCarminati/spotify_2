@@ -118,6 +118,7 @@ class LyricsMixin:
     def show_lyrics(self):
         if self.lyr_open:
             return
+        self.hide_settings()
         self.lyr_open = True
         self.main_area.grid_remove()
         self.lyr_panel.grid(row=0, column=1, sticky="nsew")

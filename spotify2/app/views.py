@@ -6,6 +6,7 @@ from ..constants import DUPLICATES, FAVORITES, LIBRARY
 from ..icons import ui_icon
 from ..track import Track
 from ..utils import fmt_time, norm
+from .settings import SETTINGS
 
 try:
     from mutagen import File as MutagenFile
@@ -18,6 +19,7 @@ class ViewsMixin:
 
     def show_view(self, name):
         self.hide_lyrics()
+        self.hide_settings()
         self.order_undo.clear()
         self.sort_col = None
         self.filter_text = ""
@@ -59,12 +61,27 @@ class ViewsMixin:
             self.side_row(DUPLICATES, "Duplicadas", len(self.dup_paths), "duplicate")
         for n in self.playlists:
             self.side_row(n, n, len(self.playlists[n]), "note")
+        for w in self.side_bottom.winfo_children():
+            w.destroy()
+        self.side_row(SETTINGS, "Configurações", "", "gear", parent=self.side_bottom)
 
-    def side_row(self, name, label, count, icon):
+    def side_click(self, name):
+        if name == SETTINGS:
+            self.show_settings()
+        elif name != self.current_view:
+            self.show_view(name)
+        else:  # a lista já é a aberta: só fecha o que estiver por cima dela
+            self.hide_settings()
+            self.hide_lyrics()
+
+    def side_row(self, name, label, count, icon, parent=None):
         c = self.c
-        selected = name == self.current_view
+        if name == SETTINGS:
+            selected = self.settings_open
+        else:
+            selected = name == self.current_view and not self.settings_open
         bg = c["pill"] if selected else c["panel"]
-        row = tk.Frame(self.side_list, bg=bg, cursor="hand2")
+        row = tk.Frame(parent or self.side_list, bg=bg, cursor="hand2")
         row.pack(fill="x", padx=8, pady=1)
         fg = c["fg"] if selected else c["sub"]
         l1 = tk.Label(row, text=label, bg=bg, anchor="w", padx=10, pady=9, fg=fg,
@@ -79,12 +96,11 @@ class ViewsMixin:
                 w.config(bg=bg_)
 
         for w in (row, l1, l2):
-            w.bind("<Button-1>", lambda e, n=name: self.show_view(n) if n != self.current_view
-                   else self.hide_lyrics())
+            w.bind("<Button-1>", lambda e, n=name: self.side_click(n))
             if not selected:
                 w.bind("<Enter>", lambda e: paint(c["hover"]))
                 w.bind("<Leave>", lambda e: paint(c["panel"]))
-            if name not in (LIBRARY, FAVORITES, DUPLICATES):
+            if name not in (LIBRARY, FAVORITES, DUPLICATES, SETTINGS):
                 w.bind("<Button-3>", lambda e, n=name: self.playlist_menu(e, n))
                 w.bind("<Button-2>", lambda e, n=name: self.playlist_menu(e, n))
 

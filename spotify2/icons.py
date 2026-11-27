@@ -425,6 +425,13 @@ def _draw_ui(g, name):
         g.line((8.75, 5), (15.25, 5))
         g.line((10, 5.5), (15, 14))
         g.line((14, 5.5), (9, 14))
+    elif name == "gear":  # engrenagem (configurações): 8 dentes e um furo no meio
+        def inside(x, y):
+            dx, dy = x - 8, y - 8
+            d = math.hypot(dx, dy)
+            tooth = math.cos(8 * math.atan2(dy, dx)) > -0.1
+            return 2.3 <= d <= (7.0 if tooth else 5.3)
+        g.shape(0.5, 0.5, 15.5, 15.5, inside)
     elif name == "more":  # três pontos (mais opções)
         for x in (3, 8, 13):
             g.dot(x, 8, 1.5)

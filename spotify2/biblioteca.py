@@ -1,0 +1,411 @@
+"""Banco de dados da biblioteca (SQLite): cada música tem um ID fixo.
+
+Playlists, favoritas e sessão guardam IDs, não caminhos. Assim, renomear ou mover um
+arquivo não tira a música das listas: basta atualizar o caminho guardado junto do ID.
+Este módulo não depende do Tkinter: é usado pelo app do PC e pelo servidor do celular.
+
+Tabelas:
+- tracks: id, caminho atual, chave (caminho normalizado), tamanho, impressão digital
+  (trecho do meio do arquivo), se está faltando e a revisão da última mudança.
+- playlists: id, nome, tipo ("playlist" ou "favorites"), posição na barra lateral.
+- items: as músicas de cada playlist, na ordem.
+- meta: chave/valor (versão do esquema, revisão atual, pasta, sessão do PC...).
+
+A "revisão" é um contador que aumenta a cada alteração. Cada música e cada playlist
+guarda a revisão em que mudou pela última vez, para o celular poder baixar só o que
+mudou desde a última sincronização.
+"""
+import hashlib
+import json
+import os
+import secrets
+import sqlite3
+import time
+
+from .constants import AUDIO_EXTS, CONFIG_DIR
+from .track import Track
+from .utils import norm
+
+DB_FILE = os.path.join(CONFIG_DIR, "biblioteca.db")
+SCHEMA_VERSION = 1
+FAVORITES_ID = "favoritas"
+FP_BYTES = 16384  # tamanho do trecho lido para a impressão digital
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS tracks (
+    id TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
+    pkey TEXT NOT NULL UNIQUE,
+    size INTEGER,
+    fp TEXT,
+    missing INTEGER NOT NULL DEFAULT 0,
+    added REAL,
+    rev INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS tracks_fp ON tracks (size, fp);
+CREATE TABLE IF NOT EXISTS playlists (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'playlist',
+    pos INTEGER NOT NULL DEFAULT 0,
+    rev INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS items (
+    playlist_id TEXT NOT NULL REFERENCES playlists (id) ON DELETE CASCADE,
+    pos INTEGER NOT NULL,
+    track_id TEXT NOT NULL REFERENCES tracks (id),
+    PRIMARY KEY (playlist_id, pos)
+);
+CREATE TABLE IF NOT EXISTS deleted (
+    kind TEXT NOT NULL,
+    id TEXT NOT NULL,
+    rev INTEGER NOT NULL,
+    PRIMARY KEY (kind, id)
+);
+"""
+
+
+def new_id():
+    return secrets.token_hex(8)
+
+
+def fingerprint(path):
+    """(tamanho, sha1 de um trecho do meio do arquivo). Reconhece o arquivo depois de
+    renomeado ou movido pelo Explorer. Devolve (None, None) se não der para ler."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            f.seek(max(0, size // 2 - FP_BYTES // 2))
+            data = f.read(FP_BYTES)
+        return size, hashlib.sha1(data).hexdigest()
+    except OSError:
+        return None, None
+
+
+class Biblioteca:
+    """Acesso ao banco. Uma instância por processo/thread (o sqlite3 não compartilha a
+    conexão entre threads)."""
+
+    def __init__(self, path=DB_FILE):
+        self.path = path
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        self.con = sqlite3.connect(path, timeout=10)
+        self.con.row_factory = sqlite3.Row
+        self.con.execute("PRAGMA journal_mode=WAL")  # app e servidor abertos ao mesmo tempo
+        self.con.execute("PRAGMA foreign_keys=ON")
+        self.con.executescript(SCHEMA)
+        if self.get_meta("schema") is None:
+            self.set_meta("schema", str(SCHEMA_VERSION))
+            self.con.commit()
+        # o que foi gravado por último (para só regravar as playlists que mudaram)
+        self._saved_lists = None
+        self._saved_session = None
+        self._saved_folder = None
+
+    def close(self):
+        try:
+            self.con.close()
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ meta
+    def get_meta(self, key, default=None):
+        row = self.con.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else default
+
+    def set_meta(self, key, value):
+        self.con.execute("INSERT INTO meta (key, value) VALUES (?, ?) "
+                         "ON CONFLICT (key) DO UPDATE SET value = excluded.value", (key, value))
+
+    def revision(self):
+        return int(self.get_meta("rev", "0"))
+
+    def _bump(self):
+        """Nova revisão (chamar dentro de uma transação)."""
+        rev = self.revision() + 1
+        self.set_meta("rev", str(rev))
+        return rev
+
+    # --------------------------------------------------------------- músicas
+    def track_id(self, path, rev=None):
+        """ID da música neste caminho, registrando-a se for nova."""
+        key = norm(path)
+        row = self.con.execute("SELECT id FROM tracks WHERE pkey = ?", (key,)).fetchone()
+        if row:
+            return row[0]
+        size, fp = fingerprint(path)
+        tid = new_id()
+        self.con.execute(
+            "INSERT INTO tracks (id, path, pkey, size, fp, missing, added, rev) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (tid, os.path.normpath(path), key, size, fp, int(size is None), time.time(),
+             rev if rev is not None else self._bump()))
+        return tid
+
+    def register(self, paths):
+        """Registra várias músicas (ex.: as da pasta da biblioteca). Devolve {pkey: id}."""
+        out = {}
+        with self.con:
+            known = {r[0]: r[1] for r in self.con.execute("SELECT pkey, id FROM tracks")}
+            rev = None
+            for p in paths:
+                key = norm(p)
+                if key not in known:
+                    rev = rev or self._bump()
+                    known[key] = self.track_id(p, rev)
+                out[key] = known[key]
+        return out
+
+    def path_of(self, tid):
+        row = self.con.execute("SELECT path FROM tracks WHERE id = ?", (tid,)).fetchone()
+        return row[0] if row else None
+
+    def track(self, tid):
+        return self.con.execute("SELECT * FROM tracks WHERE id = ?", (tid,)).fetchone()
+
+    def tracks(self):
+        return self.con.execute("SELECT * FROM tracks").fetchall()
+
+    def renamed(self, mapping):
+        """Arquivos renomeados pelo app: {caminho antigo normalizado: caminho novo}."""
+        if not mapping:
+            return
+        with self.con:
+            rev = self._bump()
+            # duas fases: numa renumeração, o nome novo de uma música pode ser o antigo de
+            # outra, e a coluna pkey é única
+            rows = []
+            for old_key, new in mapping.items():
+                row = self.con.execute("SELECT id FROM tracks WHERE pkey = ?", (old_key,)).fetchone()
+                if row:
+                    rows.append((row[0], new))
+                    self.con.execute("UPDATE tracks SET pkey = ? WHERE id = ?",
+                                     (f"~{row[0]}", row[0]))
+            for tid, new in rows:
+                key = norm(new)
+                # outro registro já usava o caminho novo (arquivo que existia antes)
+                other = self.con.execute("SELECT id FROM tracks WHERE pkey = ?", (key,)).fetchone()
+                if other:
+                    self._merge(other[0], tid, rev)
+                self.con.execute("UPDATE tracks SET path = ?, pkey = ?, missing = 0, rev = ? "
+                                 "WHERE id = ?", (os.path.normpath(new), key, rev, tid))
+        self._saved_lists = None  # os caminhos mudaram: a próxima gravação compara de novo
+
+    def _merge(self, gone, keep, rev):
+        """Troca o ID `gone` por `keep` nas playlists e apaga `gone`."""
+        self.con.execute("UPDATE items SET track_id = ? WHERE track_id = ?", (keep, gone))
+        self.con.execute("DELETE FROM tracks WHERE id = ?", (gone,))
+        self._mark_deleted("track", gone, rev)
+
+    def _mark_deleted(self, kind, oid, rev):
+        self.con.execute("INSERT INTO deleted (kind, id, rev) VALUES (?, ?, ?) "
+                         "ON CONFLICT (kind, id) DO UPDATE SET rev = excluded.rev", (kind, oid, rev))
+
+    # ------------------------------------------------- arquivos movidos por fora
+    def relocate_missing(self, extra_dirs=()):
+        """Procura as músicas cujo arquivo sumiu (renomeado ou movido pelo Explorer).
+        Procura nas pastas das músicas conhecidas e em `extra_dirs` (sem subpastas).
+        Reconhece pelo tamanho + trecho do meio do arquivo; se não achar, pelo nome
+        "Artista - Título" (sem o número), desde que só um arquivo combine.
+        Devolve ({caminho antigo normalizado: caminho novo}, quantas continuam faltando)."""
+        rows = self.con.execute("SELECT id, path, pkey, size, fp, missing FROM tracks").fetchall()
+        gone = [r for r in rows if not os.path.exists(r["path"])]
+        back = [r for r in rows if r["missing"] and os.path.exists(r["path"])]
+        if back:
+            with self.con:
+                rev = self._bump()
+                for r in back:
+                    self.con.execute("UPDATE tracks SET missing = 0, rev = ? WHERE id = ?", (rev, r["id"]))
+        if not gone:
+            return {}, 0
+        known = {r["pkey"] for r in rows}
+        dirs = {os.path.dirname(r["path"]) for r in rows} | {d for d in extra_dirs if d}
+        candidates = []
+        for d in dirs:
+            try:
+                names = os.listdir(d)
+            except OSError:
+                continue
+            for n in names:
+                p = os.path.join(d, n)
+                if (os.path.splitext(n)[1].lower() in AUDIO_EXTS and not n.startswith(".tmp_")
+                        and norm(p) not in known):
+                    candidates.append(p)
+        by_fp, by_title = {}, {}
+        for p in candidates:
+            by_fp.setdefault(fingerprint(p), []).append(p)
+            t = Track(p)
+            by_title.setdefault((t.title.lower(), t.ext.lower()), []).append(p)
+        found, used = {}, set()
+        for r in gone:
+            hit = by_fp.get((r["size"], r["fp"])) if r["fp"] else None
+            if not hit or len(hit) != 1:
+                t = Track(r["path"])
+                hit = by_title.get((t.title.lower(), t.ext.lower()))
+                if hit and len(hit) == 1:  # o nome também precisa ser único entre os sumidos
+                    same = [g for g in gone if (Track(g["path"]).title.lower(),
+                                                Track(g["path"]).ext.lower()) ==
+                            (t.title.lower(), t.ext.lower())]
+                    if len(same) != 1:
+                        hit = None
+            if hit and len(hit) == 1 and norm(hit[0]) not in used:
+                used.add(norm(hit[0]))
+                found[r["pkey"]] = hit[0]
+        if found:
+            self.renamed(found)
+        still = [r for r in gone if r["pkey"] not in found and not r["missing"]]
+        if still:
+            with self.con:
+                rev = self._bump()
+                for r in still:
+                    self.con.execute("UPDATE tracks SET missing = 1, rev = ? WHERE id = ?", (rev, r["id"]))
+        return found, len(gone) - len(found)
+
+    # ------------------------------------------------- playlists e favoritas
+    def load_lists(self):
+        """(playlists {nome: [caminhos]} na ordem da barra lateral, favoritas [caminhos])."""
+        playlists, favorites = {}, []
+        lists = self.con.execute("SELECT id, name, kind FROM playlists ORDER BY pos, name").fetchall()
+        for pl in lists:
+            paths = [r[0] for r in self.con.execute(
+                "SELECT t.path FROM items i JOIN tracks t ON t.id = i.track_id "
+                "WHERE i.playlist_id = ? ORDER BY i.pos", (pl["id"],))]
+            if pl["kind"] == "favorites":
+                favorites = paths
+            else:
+                playlists[pl["name"]] = paths
+        self._saved_lists = self._snapshot(playlists, favorites)
+        return playlists, favorites
+
+    @staticmethod
+    def _snapshot(playlists, favorites):
+        return ([(n, tuple(norm(p) for p in ps)) for n, ps in playlists.items()],
+                tuple(norm(p) for p in favorites))
+
+    def rename_playlist(self, old, new):
+        """Mantém o ID da playlist ao trocar o nome (senão viraria outra playlist)."""
+        with self.con:
+            rev = self._bump()
+            self.con.execute("UPDATE playlists SET name = ?, rev = ? WHERE name = ? AND kind = 'playlist'",
+                             (new, rev, old))
+        if self._saved_lists:
+            names, fav = self._saved_lists
+            self._saved_lists = ([(new if n == old else n, ps) for n, ps in names], fav)
+
+    def save_lists(self, playlists, favorites):
+        """Grava as playlists e as favoritas. Só mexe nas que mudaram."""
+        snap = self._snapshot(playlists, favorites)
+        if snap == self._saved_lists:
+            return
+        with self.con:
+            rev = self._bump()
+            rows = {r["name"]: r for r in self.con.execute(
+                "SELECT id, name, pos FROM playlists WHERE kind = 'playlist'")}
+            old_items = {}
+            for r in self.con.execute("SELECT i.playlist_id, t.pkey FROM items i "
+                                      "JOIN tracks t ON t.id = i.track_id ORDER BY i.pos"):
+                old_items.setdefault(r[0], []).append(r[1])
+            # playlists que saíram
+            for name, r in rows.items():
+                if name not in playlists:
+                    self.con.execute("DELETE FROM playlists WHERE id = ?", (r["id"],))
+                    self._mark_deleted("playlist", r["id"], rev)
+            # playlists novas ou alteradas
+            for pos, (name, paths) in enumerate(playlists.items()):
+                r = rows.get(name)
+                pid = r["id"] if r else new_id()
+                if not r:
+                    self.con.execute("INSERT INTO playlists (id, name, kind, pos, rev) "
+                                     "VALUES (?, ?, 'playlist', ?, ?)", (pid, name, pos, rev))
+                elif r["pos"] != pos:
+                    self.con.execute("UPDATE playlists SET pos = ?, rev = ? WHERE id = ?", (pos, rev, pid))
+                self._write_items(pid, paths, old_items.get(pid), rev)
+            # favoritas
+            if not self.con.execute("SELECT 1 FROM playlists WHERE id = ?", (FAVORITES_ID,)).fetchone():
+                self.con.execute("INSERT INTO playlists (id, name, kind, pos, rev) "
+                                 "VALUES (?, 'Favoritas', 'favorites', -1, ?)", (FAVORITES_ID, rev))
+            self._write_items(FAVORITES_ID, favorites, old_items.get(FAVORITES_ID), rev)
+        self._saved_lists = snap
+
+    def _write_items(self, pid, paths, old_keys, rev):
+        if old_keys is not None and [norm(p) for p in paths] == old_keys:
+            return
+        self.con.execute("DELETE FROM items WHERE playlist_id = ?", (pid,))
+        self.con.executemany("INSERT INTO items (playlist_id, pos, track_id) VALUES (?, ?, ?)",
+                             [(pid, i, self.track_id(p, rev)) for i, p in enumerate(paths)])
+        self.con.execute("UPDATE playlists SET rev = ? WHERE id = ?", (rev, pid))
+
+    # ------------------------------------------------------- pasta e sessão
+    def save_folder(self, folder):
+        if folder == self._saved_folder:
+            return
+        with self.con:
+            if self.get_meta("folder") != (folder or ""):
+                self._bump()
+                self.set_meta("folder", folder or "")
+        self._saved_folder = folder
+
+    def load_session(self, key="session_pc"):
+        """Sessão com os IDs trocados pelos caminhos atuais (mesmo formato do app)."""
+        try:
+            s = json.loads(self.get_meta(key) or "{}")
+        except ValueError:
+            return {}
+        if not isinstance(s, dict):
+            return {}
+        s["queue"] = [p for p in (self.path_of(t) for t in s.get("queue", [])) if p]
+        s["current"] = self.path_of(s["current"]) if s.get("current") else None
+        self._saved_session = None
+        return s
+
+    def save_session(self, data, key="session_pc"):
+        """Grava a sessão trocando os caminhos (fila e música atual) por IDs."""
+        s = dict(data)
+        if s.get("queue"):
+            ids = self.register(s["queue"])
+            s["queue"] = [ids[norm(p)] for p in s["queue"]]
+        if s.get("current"):
+            s["current"] = self.register([s["current"]])[norm(s["current"])]
+        text = json.dumps(s, ensure_ascii=False, sort_keys=True)
+        if text == self._saved_session:
+            return
+        with self.con:
+            self.set_meta(key, text)  # a sessão não muda a revisão (muda a cada 10 s tocando)
+        self._saved_session = text
+
+    # -------------------------------------------------------------- migração
+    def migrated(self):
+        return self.get_meta("migrated") == "1"
+
+    def migrate_from_config(self, cfg):
+        """Primeira execução: traz playlists, favoritas, pasta e sessão do config.json
+        (onde ficavam como caminhos)."""
+        playlists = cfg.get("playlists") or {}
+        favorites = cfg.get("favorites") or []
+        if not isinstance(playlists, dict):
+            playlists = {}
+        playlists = {str(n): [p for p in ps if isinstance(p, str)]
+                     for n, ps in playlists.items() if isinstance(ps, list)}
+        favorites = [p for p in favorites if isinstance(p, str)]
+        self._saved_lists = None
+        self.save_lists(playlists, favorites)
+        self.save_folder(cfg.get("folder") or "")
+        session = cfg.get("session")
+        if isinstance(session, dict):
+            session = dict(session)
+            session["queue"] = [p for p in session.get("queue", []) if isinstance(p, str)]
+            if not isinstance(session.get("current"), str):
+                session["current"] = None
+            self.save_session(session)
+        with self.con:
+            self.set_meta("migrated", "1")
+
+    # ---------------------------------------------------------- informações
+    def stats(self):
+        q = lambda sql: self.con.execute(sql).fetchone()[0]
+        return {"tracks": q("SELECT COUNT(*) FROM tracks"),
+                "missing": q("SELECT COUNT(*) FROM tracks WHERE missing = 1"),
+                "playlists": q("SELECT COUNT(*) FROM playlists WHERE kind = 'playlist'"),
+                "favorites": q(f"SELECT COUNT(*) FROM items WHERE playlist_id = '{FAVORITES_ID}'"),
+                "rev": self.revision()}
