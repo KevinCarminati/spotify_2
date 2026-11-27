@@ -1,0 +1,444 @@
+"""Servidor para ouvir as músicas no celular (FastAPI + uvicorn).
+
+Roda num processo separado da janela (`organizador_musicas.py --servidor`), para continuar
+funcionando com o app fechado. Lê o mesmo banco do app (biblioteca.db).
+
+Segurança:
+- Escuta só no IP do Tailscale (100.64.0.0/10), nunca em todas as interfaces. Sem Tailscale,
+  não liga (a menos que um --host seja passado, como 127.0.0.1 nos testes).
+- Toda rota, menos a de login, exige a senha de acesso (token): no cabeçalho
+  "Authorization: Bearer <token>" (app do celular) ou no cookie criado pela página de login
+  (navegador). Comparação em tempo constante.
+- As músicas são pedidas pelo ID do banco, nunca por caminho: não há como pedir um arquivo
+  fora da biblioteca.
+- Por enquanto, nenhuma rota altera playlists ou arquivos (só registra no banco as músicas
+  novas da pasta da biblioteca, como o app faz).
+
+Arquivos (em ~/.organizador_musicas):
+- servidor.json: porta e senha de acesso (criada na primeira vez).
+- servidor.estado.json: enquanto o servidor roda, o PID e o endereço (o app lê para mostrar
+  a situação nas Configurações). Também guarda o último erro ao ligar.
+- servidor.log: registro (até 1 MB, mais um arquivo antigo).
+"""
+import argparse
+import asyncio
+import contextlib
+import hmac
+import ipaddress
+import json
+import logging
+import logging.handlers
+import os
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+from urllib.parse import parse_qs
+
+from . import lrc
+from .biblioteca import Biblioteca, DB_FILE
+from .constants import APP_NAME, AUDIO_EXTS, CONFIG_DIR
+from .track import Track
+from .utils import atomic_write, norm
+
+CONF_FILE = os.path.join(CONFIG_DIR, "servidor.json")
+STATE_FILE = os.path.join(CONFIG_DIR, "servidor.estado.json")
+LOG_FILE = os.path.join(CONFIG_DIR, "servidor.log")
+DEFAULT_PORT = 8765
+API_VERSION = 1
+COOKIE = "s2_token"
+TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
+MEDIA_TYPES = {".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".flac": "audio/flac"}
+
+log = logging.getLogger("spotify2.servidor")
+
+
+# ------------------------------------------------------------ configuração
+def load_conf():
+    """Porta e senha de acesso. Cria a senha na primeira vez."""
+    try:
+        with open(CONF_FILE, encoding="utf-8") as f:
+            conf = json.load(f)
+        if not isinstance(conf, dict):
+            conf = {}
+    except (OSError, ValueError):
+        conf = {}
+    changed = False
+    if not isinstance(conf.get("token"), str) or len(conf["token"]) < 20:
+        conf["token"] = secrets.token_urlsafe(24)
+        changed = True
+    if not isinstance(conf.get("port"), int) or not 1024 <= conf["port"] <= 65535:
+        conf["port"] = DEFAULT_PORT
+        changed = True
+    if changed:
+        save_conf(conf)
+    return conf
+
+
+def save_conf(conf):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    atomic_write(CONF_FILE, json.dumps(conf, indent=2))
+
+
+def new_token():
+    """Troca a senha de acesso (o celular precisa entrar de novo)."""
+    conf = load_conf()
+    conf["token"] = secrets.token_urlsafe(24)
+    save_conf(conf)
+    return conf["token"]
+
+
+# ---------------------------------------------------------------- Tailscale
+def is_tailscale(ip):
+    try:
+        return ipaddress.ip_address(ip) in TAILSCALE_NET
+    except ValueError:
+        return False
+
+
+def tailscale_ip():
+    """IPv4 deste PC na rede do Tailscale, ou None se o Tailscale não estiver ligado."""
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            if is_tailscale(info[4][0]):
+                return info[4][0]
+    except OSError:
+        pass
+    exe = shutil.which("tailscale") or r"C:\Program Files\Tailscale\tailscale.exe"
+    if not os.path.isfile(exe):
+        return None
+    try:
+        out = subprocess.run([exe, "ip", "-4"], capture_output=True, text=True, timeout=5,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in out.split():
+        if is_tailscale(line.strip()):
+            return line.strip()
+    return None
+
+
+# ------------------------------------------------- situação (para o app)
+def pid_alive(pid):
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "nt":  # os.kill(pid, 0) no Windows manda Ctrl+C: usar a API do sistema
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ok = k32.GetExitCodeProcess(h, ctypes.byref(code))
+        k32.CloseHandle(h)
+        return bool(ok) and code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def read_state():
+    try:
+        with open(STATE_FILE, encoding="utf-8") as f:
+            st = json.load(f)
+        return st if isinstance(st, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_state(**st):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    atomic_write(STATE_FILE, json.dumps(st, indent=2))
+
+
+def status():
+    """{"running": bool, "url": ..., "error": ...} para mostrar nas Configurações."""
+    st = read_state()
+    if st.get("pid") and pid_alive(st["pid"]):
+        return {"running": True, "url": st.get("url"), "pid": st["pid"]}
+    return {"running": False, "error": st.get("error")}
+
+
+def start_process():
+    """Liga o servidor num processo separado, sem janela, que continua com o app fechado."""
+    if getattr(sys, "frozen", False):  # .exe do PyInstaller
+        cmd = [sys.executable, "--servidor"]
+        cwd = os.path.dirname(sys.executable)
+    else:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        cmd = [pyw if os.path.isfile(pyw) else sys.executable,
+               os.path.join(root, "organizador_musicas.py"), "--servidor"]
+        cwd = root
+    flags = 0
+    for name in ("CREATE_NO_WINDOW", "DETACHED_PROCESS", "CREATE_NEW_PROCESS_GROUP"):
+        flags |= getattr(subprocess, name, 0)
+    return subprocess.Popen(cmd, cwd=cwd, creationflags=flags, close_fds=True,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+
+
+def stop_process():
+    st = read_state()
+    pid = st.get("pid")
+    if pid and pid_alive(pid):
+        try:
+            os.kill(pid, signal.SIGTERM)  # no Windows: TerminateProcess
+        except OSError as e:
+            return str(e)
+    with contextlib.suppress(OSError):
+        os.remove(STATE_FILE)
+    return None
+
+
+# ---------------------------------------------------------------- dados
+_durations = {}  # (caminho, mtime, tamanho) -> segundos
+
+
+def duration(path):
+    try:
+        stt = os.stat(path)
+    except OSError:
+        return None
+    key = (path, stt.st_mtime, stt.st_size)
+    if key not in _durations:
+        try:
+            from mutagen import File as MutagenFile
+            _durations[key] = round(float(MutagenFile(path).info.length), 2)
+        except Exception:
+            _durations[key] = None
+    return _durations[key]
+
+
+def track_info(row):
+    path = row["path"]
+    t = Track(path)
+    exists = not row["missing"] and os.path.isfile(path)
+    return {
+        "id": row["id"], "title": t.song, "artist": t.artist, "num": t.old_num,
+        "ext": t.ext.lower().lstrip("."), "size": row["size"],
+        "duration": duration(path) if exists else None,
+        "missing": not exists,
+        "lyrics": exists and os.path.isfile(lrc.lyrics_path(path)),
+        "translations": lrc.translations_available(path) if exists else [],
+        "rev": row["rev"],
+    }
+
+
+def library_ids(db):
+    """IDs das músicas da pasta da biblioteca, na ordem do app (número, depois título)."""
+    folder = db.get_meta("folder") or ""
+    if not folder or not os.path.isdir(folder):
+        return folder, []
+    files = [os.path.join(folder, f) for f in os.listdir(folder)
+             if os.path.splitext(f)[1].lower() in AUDIO_EXTS and not f.startswith(".tmp_")]
+    tracks = sorted((Track(p) for p in files),
+                    key=lambda t: (int(t.old_num) if t.old_num else 10 ** 12, t.title.lower()))
+    ids = db.register([t.path for t in tracks])
+    return folder, [ids[norm(t.path)] for t in tracks]
+
+
+def lyrics_json(path):
+    lyr = lrc.load(path)
+    if lyr is None:
+        return None
+    out = {"synced": lyr.synced, "offset": lyr.offset,
+           "lines": [{"t": t, "text": txt} for t, txt in lyr.lines], "translations": {}}
+    for lang in lrc.translations_available(path):
+        res = lrc.load_translation(path, lang, lyr)
+        if res:
+            out["translations"][lang] = {"name": lrc.LANG_NAMES.get(lang, lang),
+                                         "lines": res[0], "stale": res[1]}
+    return out
+
+
+# -------------------------------------------------------------- aplicação
+def create_app(token, db_path=DB_FILE):
+    from fastapi import FastAPI, HTTPException, Request
+    from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+
+    from .servidor_pagina import LOGIN_HTML, PLAYER_HTML
+
+    app = FastAPI(title=APP_NAME, docs_url=None, redoc_url=None, openapi_url=None)
+
+    @contextlib.contextmanager
+    def open_db():
+        db = Biblioteca(db_path)  # uma conexão por requisição (sqlite3 não divide entre threads)
+        try:
+            yield db
+        finally:
+            db.close()
+
+    def authed(request):
+        got = request.cookies.get(COOKIE, "")
+        h = request.headers.get("authorization", "")
+        if h.lower().startswith("bearer "):
+            got = h[7:].strip()
+        return bool(got) and hmac.compare_digest(got.encode(), token.encode())
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        public = request.url.path in ("/login", "/favicon.ico")
+        if not public and not authed(request):
+            if request.url.path.startswith("/api/"):
+                return JSONResponse({"erro": "senha de acesso inválida"}, status_code=401)
+            return RedirectResponse("/login", status_code=303)
+        resp = await call_next(request)
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        resp.headers["X-Frame-Options"] = "DENY"
+        return resp
+
+    # ------------------------------------------------------- navegador
+    @app.get("/login", response_class=HTMLResponse)
+    def login_page():
+        return LOGIN_HTML.replace("{{erro}}", "")
+
+    @app.post("/login")
+    async def login(request: Request):
+        body = (await request.body())[:2048].decode("utf-8", "replace")
+        got = (parse_qs(body).get("token") or [""])[0].strip()
+        if not (got and hmac.compare_digest(got.encode(), token.encode())):
+            log.warning("senha errada no login (%s)", request.client.host if request.client else "?")
+            await asyncio.sleep(1.0)  # atrasa tentativas repetidas
+            return HTMLResponse(LOGIN_HTML.replace("{{erro}}", "Senha incorreta."), status_code=401)
+        resp = RedirectResponse("/", status_code=303)
+        resp.set_cookie(COOKIE, token, max_age=365 * 24 * 3600, httponly=True, samesite="strict")
+        return resp
+
+    @app.get("/sair")
+    def logout():
+        resp = RedirectResponse("/login", status_code=303)
+        resp.delete_cookie(COOKIE)
+        return resp
+
+    @app.get("/", response_class=HTMLResponse)
+    def player_page():
+        return PLAYER_HTML
+
+    # ------------------------------------------------------------- API
+    @app.get("/api/info")
+    def info():
+        with open_db() as db:
+            return {"app": APP_NAME, "api": API_VERSION, "rev": db.revision(), **db.stats()}
+
+    @app.get("/api/tracks")
+    def tracks():
+        with open_db() as db:
+            library_ids(db)  # registra as músicas novas da pasta
+            return {"rev": db.revision(), "tracks": [track_info(r) for r in db.tracks()]}
+
+    @app.get("/api/library")
+    def library():
+        with open_db() as db:
+            folder, ids = library_ids(db)
+            return {"folder": folder, "tracks": ids}
+
+    @app.get("/api/playlists")
+    def playlists():
+        with open_db() as db:
+            out = []
+            for pl in db.con.execute("SELECT id, name, kind, rev FROM playlists ORDER BY pos, name"):
+                ids = [r[0] for r in db.con.execute(
+                    "SELECT track_id FROM items WHERE playlist_id = ? ORDER BY pos", (pl["id"],))]
+                out.append({"id": pl["id"], "name": pl["name"], "kind": pl["kind"],
+                            "rev": pl["rev"], "tracks": ids})
+            return {"rev": db.revision(), "playlists": out}
+
+    @app.get("/api/session")
+    def session():
+        with open_db() as db:
+            try:
+                return json.loads(db.get_meta("session_pc") or "{}")
+            except ValueError:
+                return {}
+
+    def track_path(tid):
+        with open_db() as db:
+            path = db.path_of(tid)
+        if not path or not os.path.isfile(path):
+            raise HTTPException(404, "música não encontrada")
+        return path
+
+    @app.get("/api/tracks/{tid}/audio")
+    def audio(tid: str):
+        path = track_path(tid)
+        ext = os.path.splitext(path)[1].lower()
+        # FileResponse responde a "Range" (avançar a música sem baixar tudo)
+        return FileResponse(path, media_type=MEDIA_TYPES.get(ext, "application/octet-stream"))
+
+    @app.get("/api/tracks/{tid}/lyrics")
+    def lyrics(tid: str):
+        path = track_path(tid)
+        try:
+            data = lyrics_json(path)
+        except (OSError, ValueError) as e:
+            raise HTTPException(422, f"não foi possível ler a letra: {e}")
+        if data is None:
+            raise HTTPException(404, "esta música não tem letra")
+        return data
+
+    return app
+
+
+# ------------------------------------------------------------------ main
+def setup_logging():
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    h = logging.handlers.RotatingFileHandler(LOG_FILE, maxBytes=1_000_000, backupCount=1,
+                                             encoding="utf-8")
+    h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    root = logging.getLogger()
+    root.addHandler(h)
+    root.setLevel(logging.INFO)
+    if sys.stderr:
+        root.addHandler(logging.StreamHandler())
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="organizador_musicas.py --servidor")
+    ap.add_argument("--servidor", action="store_true")
+    ap.add_argument("--host", help="IP onde escutar (padrão: o IP do Tailscale)")
+    ap.add_argument("--port", type=int)
+    args = ap.parse_args(argv)
+    setup_logging()
+
+    st = status()
+    if st["running"]:
+        log.info("o servidor já está ligado (PID %s)", st["pid"])
+        return 0
+    conf = load_conf()
+    host = args.host or tailscale_ip()
+    if not host:
+        msg = "Tailscale não encontrado: instale e entre na sua conta para ligar o servidor."
+        log.error(msg)
+        write_state(error=msg, time=time.time())
+        return 2
+    port = args.port or conf["port"]
+    url = f"http://{host}:{port}"
+    try:  # porta ocupada: avisa em vez de falhar sem explicação
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind((host, port))
+    except OSError as e:
+        msg = f"Não foi possível usar {host}:{port} ({e.strerror or e})."
+        log.error(msg)
+        write_state(error=msg, time=time.time())
+        return 3
+
+    import uvicorn
+    app = create_app(conf["token"])
+    write_state(pid=os.getpid(), url=url, started=time.time())
+    log.info("servidor ligado em %s", url)
+    try:
+        uvicorn.run(app, host=host, port=port, log_config=None, access_log=False,
+                    server_header=False)
+    finally:
+        if read_state().get("pid") == os.getpid():
+            with contextlib.suppress(OSError):
+                os.remove(STATE_FILE)
+        log.info("servidor desligado")
+    return 0

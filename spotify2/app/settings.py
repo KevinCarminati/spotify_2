@@ -1,15 +1,18 @@
 """Aba "Configurações": abre no lugar da lista, como o painel de letras.
 
-Organizada em seções (cartões). Por enquanto só a seção "Biblioteca"; tema, backup,
-acessibilidade e o servidor do celular entram aqui depois.
+Organizada em seções (cartões) numa área com rolagem. Seções: "Biblioteca" e "Celular"
+(servidor). Tema, backup e acessibilidade entram aqui depois.
 """
 import os
+import threading
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, ttk
 
+from .. import servidor
 from ..constants import CONFIG_DIR
 
 SETTINGS = "__configuracoes__"  # nome da linha na barra lateral
+HIDDEN_TOKEN = "•" * 16
 
 
 class SettingsMixin:
@@ -17,6 +20,8 @@ class SettingsMixin:
 
     def build_settings(self, body):
         self.settings_open = False
+        self.srv_job = None
+        self.srv_show_token = False
         pan = self.reg(tk.Frame(body), bg="bg")
         self.settings_panel = pan
         top = self.reg(tk.Frame(pan), bg="bg")
@@ -24,9 +29,10 @@ class SettingsMixin:
         self.make_btn(top, "Fechar", self.hide_settings, icon="close").pack(side="right")
         self.reg(tk.Label(top, text="Configurações", anchor="w", font=(self.ff, 20, "bold")),
                  bg="bg", fg="fg").pack(side="left", fill="x")
+        inner = self.settings_scroll_area(pan)
 
         # ----------------------------------------------------------- Biblioteca
-        card = self.settings_card(pan, "Biblioteca")
+        card = self.settings_card(inner, "Biblioteca")
         self.set_folder_lbl = self.settings_row(
             card, "Pasta das músicas", "",
             ("Trocar pasta", "folder", self.settings_choose_folder))
@@ -41,7 +47,60 @@ class SettingsMixin:
                   "Explorer, o app procura a música pelo conteúdo (na pasta da biblioteca e nas "
                   "pastas das playlists) e ela continua nas playlists e nas favoritas.")
 
+        # -------------------------------------------------------------- Celular
+        card = self.settings_card(inner, "Celular")
+        self.srv_lbl = self.settings_row(card, "Servidor", "",
+                                         ("Ligar", "play", self.toggle_server))
+        self.srv_btn = self.srv_lbl.btns[0]
+        self.srv_url_lbl = self.settings_row(card, "Endereço", "",
+                                             ("Copiar", "duplicate", self.copy_server_url))
+        self.srv_url_btn = self.srv_url_lbl.btns[0]
+        self.srv_tok_lbl = self.settings_row(
+            card, "Senha de acesso", HIDDEN_TOKEN,
+            ("Mostrar", "search", self.toggle_token),
+            ("Copiar", "duplicate", self.copy_token),
+            ("Gerar nova", "refresh", self.regenerate_token))
+        self.srv_tok_btn, self.srv_tok_copy = self.srv_tok_lbl.btns[:2]
+        self.settings_note(
+            card, "Para ouvir no celular de qualquer lugar: instale o Tailscale no PC e no "
+                  "celular, entre com a mesma conta e ligue o servidor. No celular, com o "
+                  "Tailscale ligado, abra o endereço acima no navegador e digite a senha. "
+                  "O servidor continua ligado com o app fechado (o PC precisa ficar ligado e "
+                  "sem suspender). Só aparelhos da sua conta do Tailscale chegam até ele.")
+
     # ------------------------------------------------------------- blocos
+    def settings_scroll_area(self, pan):
+        """Área com rolagem: os cartões ficam dentro de um Frame num Canvas."""
+        wrap = self.reg(tk.Frame(pan), bg="bg")
+        wrap.pack(fill="both", expand=True, pady=(0, 8))
+        cv = tk.Canvas(wrap, highlightthickness=0, bd=0)
+        self.reg(cv, bg="bg")
+        sb = ttk.Scrollbar(wrap, orient="vertical", style="Spot.Vertical.TScrollbar",
+                           command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        inner = self.reg(tk.Frame(cv), bg="bg")
+        win = cv.create_window(0, 0, window=inner, anchor="nw")
+
+        def fit(_=None):
+            cv.configure(scrollregion=(0, 0, cv.winfo_width(), inner.winfo_reqheight()))
+            if inner.winfo_reqheight() > cv.winfo_height():
+                sb.pack(side="right", fill="y", padx=(0, 8))
+            else:
+                sb.pack_forget()
+                cv.yview_moveto(0)
+
+        cv.bind("<Configure>", lambda e: (cv.itemconfigure(win, width=e.width), fit()))
+        inner.bind("<Configure>", fit)
+        cv.pack(side="left", fill="both", expand=True)
+
+        def wheel(e):  # a roda do mouse funciona em qualquer ponto da aba
+            if not (self.settings_open and sb.winfo_ismapped()):
+                return
+            if str(e.widget).startswith(str(pan)):
+                cv.yview_scroll(int(-e.delta / 120) * 3, "units")
+        self.bind_all("<MouseWheel>", wheel, add="+")
+        return inner
+
     def settings_card(self, parent, title):
         card = self.reg(tk.Frame(parent), bg="hover")
         card.pack(fill="x", padx=24, pady=(0, 14))
@@ -49,13 +108,16 @@ class SettingsMixin:
                  bg="hover", fg="fg").pack(fill="x", padx=18, pady=(14, 4))
         return card
 
-    def settings_row(self, card, title, value, button=None):
-        """Linha com título, valor (rótulo devolvido, para atualizar) e um botão à direita."""
+    def settings_row(self, card, title, value, *buttons):
+        """Linha com título, valor e botões à direita. Devolve o rótulo do valor (para
+        atualizar); os botões ficam em `rotulo.btns`, na ordem dada."""
         row = self.reg(tk.Frame(card), bg="hover")
         row.pack(fill="x", padx=18, pady=6)
-        if button:
-            text, icon, cmd = button
-            self.make_btn(row, text, cmd, icon=icon, padx=11).pack(side="right", padx=(12, 0))
+        btns = []
+        for text, icon, cmd in reversed(buttons):
+            b = self.make_btn(row, text, cmd, icon=icon, padx=11)
+            b.pack(side="right", padx=(8, 0))
+            btns.insert(0, b)
         info = self.reg(tk.Frame(row), bg="hover")
         info.pack(side="left", fill="x", expand=True)
         self.reg(tk.Label(info, text=title, anchor="w", font=self.bold(10)),
@@ -63,6 +125,7 @@ class SettingsMixin:
         lbl = self.reg(tk.Label(info, text=value, anchor="w", justify="left", font=(self.ff, 9)),
                        bg="hover", fg="sub")
         lbl.pack(fill="x")
+        lbl.btns = btns
         # quebra o texto conforme a largura disponível
         info.bind("<Configure>", lambda e, l=lbl: l.config(wraplength=max(200, e.width - 4)))
         return lbl
@@ -82,11 +145,15 @@ class SettingsMixin:
             self.settings_panel.grid(row=0, column=1, sticky="nsew")
         self.refresh_settings()
         self.refresh_side()
+        self.poll_server()
 
     def hide_settings(self):
         if not self.settings_open:
             return
         self.settings_open = False
+        if self.srv_job:
+            self.after_cancel(self.srv_job)
+            self.srv_job = None
         self.settings_panel.grid_remove()
         self.main_area.grid()
         self.refresh_side()
@@ -133,3 +200,84 @@ class SettingsMixin:
         if missing:
             msg += f"\n{missing} música(s) continuam faltando."
         messagebox.showinfo("Procurar arquivos movidos", msg, parent=self)
+
+    # ------------------------------------------------------------ servidor
+    def poll_server(self):
+        """Atualiza a situação do servidor a cada 2 s enquanto a aba está aberta."""
+        self.srv_job = None
+        if not self.settings_open:
+            return
+        self.refresh_server()
+        self.srv_job = self.after(2000, self.poll_server)
+
+    def refresh_server(self):
+        st = servidor.status()
+        self.srv_state = st
+        if st["running"]:
+            self.srv_lbl.config(text=f"Ligado (PID {st['pid']}).")
+            self.srv_btn.set("Desligar", "close")
+            self.srv_url_lbl.config(text=st.get("url") or "—")
+        else:
+            self.srv_lbl.config(text="Desligado." + (f" {st['error']}" if st.get("error") else ""))
+            self.srv_btn.set("Ligar", "play")
+            self.srv_url_lbl.config(text="Aparece aqui quando o servidor estiver ligado.")
+        try:
+            token = servidor.load_conf()["token"]
+        except Exception as e:
+            token = f"erro: {e}"
+        self.srv_tok_lbl.config(text=token if self.srv_show_token else HIDDEN_TOKEN)
+
+    def toggle_server(self):
+        if servidor.status()["running"]:
+            err = servidor.stop_process()
+            if err:
+                messagebox.showerror("Servidor", f"Não foi possível desligar:\n{err}", parent=self)
+        else:
+            self.srv_lbl.config(text="Ligando… (procurando o Tailscale)")
+            self.srv_btn.set("Ligando…", "refresh")
+
+            def start():
+                try:
+                    servidor.load_conf()  # cria a senha antes, para aparecer na hora
+                    servidor.start_process()
+                except Exception as e:
+                    msg = str(e)
+                    self.after(0, lambda: messagebox.showerror(
+                        "Servidor", f"Não foi possível ligar:\n{msg}", parent=self))
+            threading.Thread(target=start, daemon=True).start()
+        if self.srv_job:
+            self.after_cancel(self.srv_job)
+        self.srv_job = self.after(1500, self.poll_server)
+
+    def copy_text(self, text, btn):
+        """Copia e mostra "Copiado" no próprio botão por 1,5 s."""
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        btn.set("Copiado", "check")
+        self.after(1500, lambda: btn.set("Copiar", "duplicate"))
+
+    def copy_server_url(self):
+        url = (getattr(self, "srv_state", None) or {}).get("url")
+        if not url:
+            messagebox.showinfo("Servidor", "Ligue o servidor primeiro.", parent=self)
+            return
+        self.copy_text(url, self.srv_url_btn)
+
+    def toggle_token(self):
+        self.srv_show_token = not self.srv_show_token
+        self.srv_tok_btn.set("Esconder" if self.srv_show_token else "Mostrar", "search")
+        self.refresh_server()
+
+    def copy_token(self):
+        self.copy_text(servidor.load_conf()["token"], self.srv_tok_copy)
+
+    def regenerate_token(self):
+        if not messagebox.askyesno(
+                "Gerar nova senha", "Gerar uma nova senha de acesso?\n\nO celular vai precisar "
+                "entrar de novo, e o servidor será reiniciado se estiver ligado.", parent=self):
+            return
+        servidor.new_token()
+        if servidor.status()["running"]:  # o servidor guarda a senha ao ligar
+            servidor.stop_process()
+            self.after(800, lambda: servidor.start_process())
+        self.refresh_server()
