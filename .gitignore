@@ -3,6 +3,9 @@ __pycache__/
 *.pyc
 .venv/
 
+# configurações do PyCharm
+.idea/
+
 # PyInstaller (gerados pelo build)
 build/
 dist/
