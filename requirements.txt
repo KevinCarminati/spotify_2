@@ -1,0 +1,4 @@
+# Instalar: python -m venv .venv  e depois  .venv\Scripts\python.exe -m pip install -r requirements.txt
+pygame-ce==2.5.8      # tocar o áudio
+mutagen==1.48.1       # ler a duração e os dados das músicas
+pyinstaller==6.22.3   # só para gerar o .exe

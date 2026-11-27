@@ -3,8 +3,13 @@ __pycache__/
 *.pyc
 .venv/
 
-# configurações do PyCharm
+# configurações dos editores (PyCharm, VS Code)
 .idea/
+.vscode/
+
+# arquivos que o Windows cria sozinho nas pastas
+Thumbs.db
+desktop.ini
 
 # PyInstaller (gerados pelo build)
 build/
