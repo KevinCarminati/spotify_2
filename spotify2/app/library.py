@@ -62,13 +62,13 @@ class LibraryMixin:
         if not changes:
             messagebox.showinfo("Aplicar numeração", "Os arquivos já estão com a numeração correta.")
             return
-        lyr_changes = lrc.companion_pairs(changes)  # as letras (.lrc) acompanham as músicas
+        lyr_changes = lrc.companion_pairs(changes)  # letras e traduções acompanham as músicas
         sources = {norm(s) for s, _ in pairs} | {norm(s) for s, _ in lyr_changes}
         for _, d in changes + lyr_changes:
             if os.path.exists(d) and norm(d) not in sources:
                 messagebox.showerror("Conflito", f"Já existe um arquivo com o nome:\n{os.path.basename(d)}")
                 return
-        extra = f" (e {len(lyr_changes)} letra(s))" if lyr_changes else ""
+        extra = f" (e {len(lyr_changes)} arquivo(s) de letra/tradução)" if lyr_changes else ""
         if not messagebox.askyesno("Aplicar numeração",
                                    f"{len(changes)} arquivo(s){extra} serão renomeados. Continuar?"):
             return

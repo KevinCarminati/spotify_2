@@ -18,6 +18,7 @@ from .library import LibraryMixin
 from .lyrics import LyricsMixin
 from .lyrics_editor import LyricsEditorMixin
 from .lyrics_search import LyricsSearchMixin
+from .lyrics_translation import TranslationMixin
 from .player import PlayerMixin
 from .playlists import PlaylistsMixin
 from .reorder import ReorderMixin
@@ -29,7 +30,7 @@ from .views import ViewsMixin
 
 class App(SessionMixin, ThemeMixin, LayoutMixin, LibraryMixin, ViewsMixin, ReorderMixin,
           PlaylistsMixin, EditingMixin, DuplicatesMixin, PlayerMixin, LyricsMixin, LyricsSearchMixin,
-          LyricsEditorMixin, SystemMixin, tk.Tk):
+          LyricsEditorMixin, TranslationMixin, SystemMixin, tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(APP_NAME)

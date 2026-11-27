@@ -35,8 +35,10 @@ class LyricsMixin:
                                    bg="bg", fg="sub")
         self.lyr_status.pack(fill="x")
         # botões numa linha própria, para caberem mesmo com a janela no tamanho mínimo
-        bar = self.reg(tk.Frame(top), bg="bg")
+        bar = self.lyr_bar = self.reg(tk.Frame(top), bg="bg")
         bar.pack(fill="x", pady=(10, 0))
+        self.lyr_full = {}       # botão -> texto completo (ver fit_lyrics_bar)
+        self.lyr_fit_job = None
         self.make_btn(bar, "Fechar", self.hide_lyrics, icon="close").pack(side="right")
         self.lyr_search_btn = self.make_btn(bar, "Buscar letra", self.open_lyrics_search,
                                             kind="accent", icon="search")
@@ -44,9 +46,18 @@ class LyricsMixin:
         self.lyr_edit_btn.pack(side="left", padx=(0, 6))
         self.lyr_import_btn = self.make_btn(bar, "Importar…", self.import_lyrics, icon="file")
         self.lyr_import_btn.pack(side="left", padx=(0, 6))
+        self.lyr_tr_btn = self.make_btn(bar, "", self.popup_translation, icon="translate", caret=True)
+        self.lyr_tr_btn.pack(side="left", padx=(0, 6))
+        self.update_translation_btn()
         self.lyr_mode_btn = self.make_btn(bar, "", self.popup_lyrics_mode, icon="globe", caret=True)
         self.lyr_mode_btn.pack(side="left")
+        for b, tip in ((self.lyr_search_btn, "Buscar letra"), (self.lyr_edit_btn, "Editar a letra"),
+                       (self.lyr_import_btn, "Importar letra (.lrc ou .txt)"),
+                       (self.lyr_mode_btn, "Busca online de letras")):
+            b.tooltip = tip
+            self.lyr_full[b] = b.tx.cget("text")
         self.update_lyrics_buttons()
+        bar.bind("<Configure>", lambda e: self.schedule_fit_lyrics_bar())
 
         tf = self.reg(tk.Frame(pan), bg="bg")
         tf.pack(fill="both", expand=True, padx=(12, 8), pady=(6, 8))
@@ -61,6 +72,41 @@ class LyricsMixin:
         self.lyr_view = Karaoke(self, self.lyr_text)
         self.reg(self.lyr_text, fn=self.lyr_view.paint)
         self.lyr_text.bind("<Button-1>", self.on_lyrics_click)
+
+    # ------------------------------------------------------------ botões que encolhem
+    # ordem em que os botões perdem o texto quando falta largura: (botão, texto curto)
+    def lyr_shrink_order(self):
+        lang = self.translation_lang()
+        return (((self.lyr_tr_btn, lang.upper() if lang else ""), (self.lyr_mode_btn, "")),
+                ((self.lyr_import_btn, ""),),
+                ((self.lyr_edit_btn, ""), (self.lyr_search_btn, "")))
+
+    def set_lyr_btn(self, btn, text):
+        """Troca o texto completo de um botão do painel e reajusta a barra."""
+        self.lyr_full[btn] = text
+        btn.set(text)
+        self.schedule_fit_lyrics_bar()
+
+    def schedule_fit_lyrics_bar(self):
+        if getattr(self, "lyr_fit_job", None) is None and hasattr(self, "lyr_tr_btn"):
+            self.lyr_fit_job = self.after_idle(self.fit_lyrics_bar)
+
+    def fit_lyrics_bar(self):
+        """Como fit_actions: todos com texto se couberem; senão, encurta na ordem acima."""
+        bar = self.lyr_bar
+        avail = bar.winfo_width()
+        if avail >= 50:
+            for b, text in self.lyr_full.items():
+                if b.tx.cget("text") != text:
+                    b.set(text)
+            for group in self.lyr_shrink_order():
+                bar.update_idletasks()
+                if bar.winfo_reqwidth() <= avail:
+                    break
+                for b, short in group:
+                    b.set(short)
+            bar.update_idletasks()
+        self.lyr_fit_job = None
 
     # ------------------------------------------------------------ abrir/fechar
     def toggle_lyrics(self):
@@ -133,12 +179,14 @@ class LyricsMixin:
             self.render_lyrics(t.song, t.artist, self.no_lyrics_message(target))
             return
         kind = "letra sincronizada" if self.lyr.synced else "letra sem marcação de tempo"
-        self.render_lyrics(t.song, f"{t.artist}  •  {kind}" if t.artist else kind)
+        trans, note = self.panel_translation(target, self.lyr)
+        parts = [p for p in (t.artist, kind, note) if p]
+        self.render_lyrics(t.song, "  •  ".join(parts), trans=trans)
 
-    def render_lyrics(self, title, status, message=None):
+    def render_lyrics(self, title, status, message=None, trans=None):
         self.lyr_title.config(text=title)
         self.lyr_status.config(text=status)
-        self.lyr_view.show(self.lyr, message or "")
+        self.lyr_view.show(self.lyr, message or "", trans)
 
     def lyrics_playing(self, target=None):
         """True se a letra na tela (ou `target`) é da música que está tocando (ou pausada)."""
@@ -204,22 +252,24 @@ class LyricsMixin:
                                    parent=parent or self)
 
     def move_lyrics(self, old, new):
-        """Depois de renomear uma música, leva a letra (.lrc) junto. Se outro arquivo de
-        áudio ainda usar o nome antigo (ex.: a mesma música em .mp3 e .flac), copia."""
-        src, dst = lrc.lyrics_path(old), lrc.lyrics_path(new)
-        if norm(src) == norm(dst) or not os.path.isfile(src):
-            return
-        if os.path.exists(dst):
-            messagebox.showwarning("Letra", "Já existe uma letra com o nome:\n"
-                                            f"{os.path.basename(dst)}\n\n"
-                                            "A letra antiga ficou com o nome anterior.")
-            return
+        """Depois de renomear uma música, leva a letra (.lrc) e as traduções (.pt.lrc...)
+        junto. Se outro arquivo de áudio ainda usar o nome antigo (ex.: a mesma música em
+        .mp3 e .flac), copia."""
         stem = os.path.splitext(old)[0]
         shared = any(os.path.exists(stem + ext) for ext in AUDIO_EXTS)
-        try:
-            if shared:
-                shutil.copy2(src, dst)
-            else:
-                os.rename(src, dst)
-        except OSError as e:
-            messagebox.showwarning("Letra", f"A música foi renomeada, mas a letra não:\n{e}")
+        for src, dst in zip(lrc.companion_paths(old), lrc.companion_paths(new)):
+            if norm(src) == norm(dst) or not os.path.isfile(src):
+                continue
+            if os.path.exists(dst):
+                messagebox.showwarning("Letra", "Já existe um arquivo de letra com o nome:\n"
+                                                f"{os.path.basename(dst)}\n\n"
+                                                "O arquivo antigo ficou com o nome anterior.")
+                continue
+            try:
+                if shared:
+                    shutil.copy2(src, dst)
+                else:
+                    os.rename(src, dst)
+            except OSError as e:
+                messagebox.showwarning("Letra", "A música foi renomeada, mas este arquivo de letra "
+                                                f"não:\n{os.path.basename(src)}\n\n{e}")

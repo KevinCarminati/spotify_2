@@ -418,6 +418,13 @@ def _draw_ui(g, name):
     elif name == "forward":
         g.fill((8, 3.5), (8, 12.5), (14.5, 8), round_=0.6)
         g.fill((1.5, 3.5), (1.5, 12.5), (8, 8), round_=0.6)
+    elif name == "translate":  # "A" e "文" (tradução)
+        g.line((1, 14), (4.25, 3), (7.5, 14))
+        g.line((2.4, 10.25), (6.1, 10.25))
+        g.line((12, 1.75), (12, 3.5))
+        g.line((8.75, 5), (15.25, 5))
+        g.line((10, 5.5), (15, 14))
+        g.line((14, 5.5), (9, 14))
     elif name == "more":  # três pontos (mais opções)
         for x in (3, 8, 13):
             g.dot(x, 8, 1.5)

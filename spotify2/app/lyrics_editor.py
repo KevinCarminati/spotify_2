@@ -8,6 +8,7 @@ from .. import lrc
 from ..track import Track
 from ..utils import atomic_write, fmt_time, mix, norm
 from ..widgets import PillBtn, Slider
+from .lyrics_translation import TranslationPage
 
 STEP = 0.1         # ajuste fino de uma frase / da letra inteira (segundos)
 SEEK = 5.0         # voltar/avançar no editor (segundos)
@@ -99,7 +100,8 @@ def wrap(lbl):
 class LyricsEditorMixin:
     """Botão “✎ Editar letra” do painel de letras."""
 
-    def open_lyrics_editor(self):
+    def open_lyrics_editor(self, page=None):
+        """Abre o editor da letra (page="tr" abre direto no passo da tradução)."""
         target = self.lyr_target or self.lyrics_target()
         if not target:
             messagebox.showinfo("Editar letra", "Toque ou selecione uma música primeiro.")
@@ -110,10 +112,12 @@ class LyricsEditorMixin:
                 ed.win.deiconify()
                 ed.win.lift()
                 ed.win.focus_force()
+                if page:
+                    ed.show_page(page)
                 return
             if not ed.close():
                 return
-        self.lyr_editor = LyricsEditor(self, target)
+        self.lyr_editor = LyricsEditor(self, target, page)
 
     def seek_seconds(self, sec):
         """Pula a música que está tocando para `sec` segundos."""
@@ -150,9 +154,10 @@ class LyricsEditorMixin:
 
 
 class LyricsEditor:
-    """Janela do editor. Passo 1: escrever a letra. Passo 2: marcar os tempos."""
+    """Janela do editor. Passo 1: escrever a letra. Passo 2: marcar os tempos.
+    Passo 3: tradução (TranslationPage, em lyrics_translation.py)."""
 
-    def __init__(self, app, target):
+    def __init__(self, app, target, page=None):
         self.app, self.target = app, target
         self.rows = []       # [[segundos ou None, texto, linha_em_branco_antes]]
         self.offset = 0.0    # como no .lrc: positivo = a letra aparece antes
@@ -171,10 +176,22 @@ class LyricsEditor:
         self.length = app.quick_length(target)
         self.load()
         self.build()
+        self.trp.load_files()
         self.fill_tree()
         has_times = any(r[0] is not None for r in self.rows)
         self.show_page("sync" if has_times else "text")
+        if page and page != self.page:
+            self.show_page(page)
         self.tick()
+
+    def basis(self):
+        """Índices de self.rows na ordem em que as frases ficam no .lrc salvo (numa letra
+        sincronizada, só as que têm tempo, na ordem dos tempos). É a ordem das linhas
+        dos arquivos de tradução."""
+        timed = [i for i, r in enumerate(self.rows) if r[0] is not None]
+        if timed:
+            return sorted(timed, key=lambda i: self.rows[i][0])  # sorted é estável, como lrc.parse
+        return list(range(len(self.rows)))
 
     # ------------------------------------------------------------ dados
     def load(self):
@@ -228,7 +245,8 @@ class LyricsEditor:
         tabs = tk.Frame(win, bg=c["panel"])
         tabs.pack(fill="x", padx=18, pady=(12, 8))
         self.tab_btns = {}
-        for key, text in (("text", "1. Escrever letra"), ("sync", "2. Marcar tempos")):
+        for key, text in (("text", "1. Escrever letra"), ("sync", "2. Marcar tempos"),
+                          ("tr", "3. Tradução")):
             b = tk.Label(tabs, text=text, cursor="hand2", padx=16, pady=6, font=app.bold(10))
             b.pack(side="left", padx=(0, 6))
             b.bind("<Button-1>", lambda e, k=key: self.show_page(k))
@@ -250,23 +268,29 @@ class LyricsEditor:
 
         pages = tk.Frame(win, bg=c["panel"])
         pages.pack(fill="both", expand=True, padx=18)
-        self.pages = {"text": self.build_text_page(pages), "sync": self.build_sync_page(pages)}
+        self.trp = TranslationPage(self, pages)
+        self.pages = {"text": self.build_text_page(pages), "sync": self.build_sync_page(pages),
+                      "tr": self.trp.frame}
 
-        # teclas do passo 2 (fora das caixas de texto)
-        keys = {("<space>", "<Return>", "<KP_Enter>"): self.mark,
-                ("<BackSpace>",): self.undo_mark,
-                ("<Delete>",): self.clear_time,
-                ("<minus>", "<KP_Subtract>"): lambda: self.nudge(-STEP),
-                ("<plus>", "<equal>", "<KP_Add>"): lambda: self.nudge(STEP),
-                ("<Left>",): lambda: self.skip(-SEEK),
-                ("<Right>",): lambda: self.skip(SEEK),
-                ("<p>", "<P>"): self.play_pause,
-                ("<F2>",): self.edit_current,
-                ("<Up>",): lambda: self.move_cursor(-1),
-                ("<Down>",): lambda: self.move_cursor(1)}
-        for seqs, fn in keys.items():
+        # teclas dos passos 2 e 3 (fora das caixas de texto): (passo 2, passo 3)
+        trp = self.trp
+        keys = {("<space>",): (self.mark, None),
+                ("<Return>", "<KP_Enter>"): (self.mark, trp.edit_current),
+                ("<BackSpace>",): (self.undo_mark, None),
+                ("<Delete>",): (self.clear_time, trp.clear_current),
+                ("<Insert>",): (None, trp.push_down),
+                ("<Control-z>", "<Control-Z>"): (None, trp.undo_op),
+                ("<minus>", "<KP_Subtract>"): (lambda: self.nudge(-STEP), None),
+                ("<plus>", "<equal>", "<KP_Add>"): (lambda: self.nudge(STEP), None),
+                ("<Left>",): (lambda: self.skip(-SEEK), None),
+                ("<Right>",): (lambda: self.skip(SEEK), None),
+                ("<p>", "<P>"): (self.play_pause, None),
+                ("<F2>",): (self.edit_current, trp.edit_current),
+                ("<Up>",): (lambda: self.move_cursor(-1), lambda: trp.move_cursor(-1)),
+                ("<Down>",): (lambda: self.move_cursor(1), lambda: trp.move_cursor(1))}
+        for seqs, (fn, tr_fn) in keys.items():
             for seq in seqs:
-                win.bind(seq, self.sync_key(fn))
+                win.bind(seq, self.sync_key(fn, tr_fn))
         win.bind("<Control-s>", lambda e: (self.save(), "break")[1])
         win.bind("<Escape>", lambda e: self.close())
 
@@ -383,7 +407,11 @@ class LyricsEditor:
             self.apply_text()
         elif self.page == "sync":
             self.end_edit()
-        if key == "sync" and not self.rows:
+        elif self.page == "tr":
+            self.trp.end_edit()
+        if key in ("sync", "tr") and not self.rows:
+            if self.page is None:  # abriu direto na tradução, mas a música não tem letra
+                self.show_page("text")
             self.say("Escreva ou cole a letra primeiro.")
             self.text.focus_set()
             return
@@ -404,7 +432,13 @@ class LyricsEditor:
             self.text.mark_set("insert", "1.0")
             self.text.focus_set()
             self.say("")
+        elif key == "tr":
+            self.adjust_btn.pack_forget()
+            self.count_lbl.pack(side="right")
+            self.row_bar.place_forget()
+            self.trp.show()
         else:
+            self.trp.row_bar.place_forget()
             self.adjust_btn.pack(side="left", before=self.status)
             self.count_lbl.pack(side="right")
             todo = [i for i, r in enumerate(self.rows) if r[0] is None]
@@ -421,6 +455,7 @@ class LyricsEditor:
             return
         rows, offset, headers = text_to_rows(self.text.get("1.0", "end-1c"))
         keep_times(self.rows, rows)
+        self.trp.remap([r[1] for r in self.rows], [r[1] for r in rows])  # traduções acompanham
         self.rows = rows
         if offset is not None:
             self.offset = offset
@@ -633,12 +668,14 @@ class LyricsEditor:
             self.place_row_bar()  # com ou sem os botões de tempo
 
     # ------------------------------------------------------------ marcar
-    def sync_key(self, fn):
-        """Tecla do passo 2 (não atrapalha quem está digitando numa caixa de texto)."""
+    def sync_key(self, fn, tr_fn=None):
+        """Tecla dos passos 2 (fn) e 3 (tr_fn); não atrapalha quem está digitando numa
+        caixa de texto."""
         def handler(_e=None):
-            if self.page != "sync" or isinstance(self.win.focus_get(), (tk.Entry, tk.Text)):
+            run = fn if self.page == "sync" else tr_fn if self.page == "tr" else None
+            if run is None or isinstance(self.win.focus_get(), (tk.Entry, tk.Text)):
                 return None
-            fn()
+            run()
             return "break"  # não deixa o Espaço chegar no atalho de pausar do player
         return handler
 
@@ -845,8 +882,11 @@ class LyricsEditor:
             a = self.app
             if a.c is not self.c:  # o tema mudou com o editor aberto
                 self.paint_tags()
+                self.trp.paint_tags()
                 self.update_count()
+                self.trp.update_count()
                 self.place_row_bar()
+                self.trp.place_row_bar()
             here = self.playing_here()
             pos = a.current_pos() if here else 0.0
             if not self.seek.dragging:
@@ -867,18 +907,25 @@ class LyricsEditor:
             if now != self.now_row:
                 self.now_row = now
                 self.refresh_all()
+                if self.page == "tr" and self.trp.edit_entry is None:
+                    self.trp.refresh_all()
             self.update_mark_btn()
         except Exception as e:
             print("Erro no editor de letra:", e)
         self.job = self.win.after(100, self.tick)
 
     # ------------------------------------------------------------ salvar
-    def lrc_text(self):
-        """Texto final do .lrc, ou None se não for para salvar."""
+    def flush(self):
+        """Leva para os dados o que estiver sendo editado (texto do passo 1, caixas de edição)."""
         if self.page == "text":
             self.apply_text()
         else:
             self.end_edit()
+            self.trp.end_edit()
+
+    def lrc_text(self):
+        """Texto final do .lrc, ou None se não for para salvar."""
+        self.flush()
         if not self.rows:
             messagebox.showinfo("Editar letra", "A letra está vazia.", parent=self.win)
             return None
@@ -903,16 +950,35 @@ class LyricsEditor:
             messagebox.showerror("Editar letra", "A música não está mais neste lugar (foi renomeada "
                                                  "ou apagada). Use “Exportar .lrc…”.", parent=self.win)
             return False
-        text = self.lrc_text()
-        if text is None:
-            return False
+        self.flush()
+        # a letra só é regravada se mudou: adicionar uma tradução não marca a letra como
+        # editada à mão
+        original = self.dirty or not os.path.isfile(lrc.lyrics_path(self.target))
+        if not original and not self.trp.dirty:
+            self.say("Nenhuma alteração para salvar.")
+            return True
+        if original:
+            text = self.lrc_text()
+            if text is None:
+                return False
+            try:
+                lrc.save_text(self.target, text)
+            except OSError as e:
+                messagebox.showerror("Editar letra", f"Não foi possível salvar a letra:\n{e}",
+                                     parent=self.win)
+                return False
+        saved_tr = sorted(self.trp.dirty | (set(self.trp.data) if original else set()))
         try:
-            lrc.save_text(self.target, text)
+            self.trp.save(original)
         except OSError as e:
-            messagebox.showerror("Editar letra", f"Não foi possível salvar a letra:\n{e}", parent=self.win)
+            messagebox.showerror("Editar letra", f"Não foi possível salvar a tradução:\n{e}",
+                                 parent=self.win)
             return False
         self.saved()
-        self.say(f"Salvo em {os.path.basename(lrc.lyrics_path(self.target))}.")
+        names = ([os.path.basename(lrc.lyrics_path(self.target))] if original else []) + \
+                [os.path.basename(lrc.translation_path(self.target, k)) for k in saved_tr
+                 if os.path.isfile(lrc.translation_path(self.target, k))]
+        self.say("Salvo: " + ", ".join(names) + "." if names else "Salvo.")
         return True
 
     def export(self):
@@ -939,11 +1005,8 @@ class LyricsEditor:
         """Fecha o editor (pergunta antes se houver alterações). Devolve True se fechou."""
         if not self.alive():
             return True
-        if self.page == "text":
-            self.apply_text()
-        else:
-            self.end_edit()
-        if self.dirty:
+        self.flush()
+        if self.dirty or self.trp.dirty:
             ans = messagebox.askyesnocancel("Editar letra", "Salvar as alterações na letra?",
                                             parent=self.win)
             if ans is None or (ans and not self.save()):

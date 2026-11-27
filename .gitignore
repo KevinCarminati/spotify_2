@@ -1,0 +1,11 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# PyInstaller (gerados pelo build)
+build/
+dist/
+
+# notas locais de desenvolvimento (não vão para o repositório)
+NOTAS_DESENVOLVIMENTO.md

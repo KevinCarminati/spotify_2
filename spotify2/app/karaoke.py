@@ -1,7 +1,11 @@
 """Letra no estilo karaokê dentro de um tk.Text: destaca a frase que está tocando, com
 transição suave e a frase atual sempre centralizada. Usada no painel de letras e na
-prévia da janela "Buscar letra"."""
+prévia da janela "Buscar letra".
+
+Cada frase é um bloco do Text: a linha da frase e, se houver tradução, uma linha menor
+logo abaixo. self.first[i] e self.tr_line[i] guardam as linhas (do Text) de cada bloco."""
 import time
+from bisect import bisect_right
 
 from ..utils import mix
 
@@ -17,10 +21,14 @@ def ease(t):
 class Karaoke:
     """Controla as cores e a rolagem de um tk.Text que mostra uma letra (lrc.Lyrics)."""
 
-    def __init__(self, app, text, msg_font=None):
+    def __init__(self, app, text, msg_font=None, tr_font=None):
         self.app, self.txt = app, text
         self.msg_font = msg_font or (app.ff, 11)
+        self.tr_font = tr_font or (app.ff, 14)
         self.lyr = None          # lrc.Lyrics ou None
+        self.trans = None        # uma tradução por frase ("" = sem), ou None
+        self.first = []          # linha do Text onde começa cada frase (1, 2, ...)
+        self.tr_line = []        # linha da tradução de cada frase (ou None)
         self.cur = -1            # frase destacada
         self.fade_job = None     # after() da transição entre frases
         self.fade_p = 1.0        # progresso da transição (0 a 1, já com a curva aplicada)
@@ -41,9 +49,17 @@ class Karaoke:
         w.tag_configure("plain", foreground=c["fg"])
         w.tag_configure("msg", foreground=c["sub"], font=self.msg_font, spacing1=2, spacing3=2)
         w.tag_configure("past", foreground=self.past_color())
+        # tradução: fonte menor, colada na frase, e um pouco mais apagada que ela
+        w.tag_configure("tr", font=self.tr_font, spacing1=0, spacing3=10, foreground=self.tr(c["sub"]))
+        w.tag_configure("tr_plain", foreground=self.tr(c["fg"]))
+        w.tag_configure("tr_past", foreground=self.tr(self.past_color()))
         self.paint_fade()  # cria as tags "cur" e "leaving" antes de ordená-las
-        w.tag_raise("leaving")
-        w.tag_raise("cur")
+        for tag in ("tr_plain", "tr_past", "leaving", "tr_leaving", "cur", "tr_cur"):
+            w.tag_raise(tag)
+
+    def tr(self, color):
+        """Cor da tradução: a mesma da frase, 30% mais perto do fundo."""
+        return mix(color, self.app.c["bg"], 0.3)
 
     def past_color(self):
         c = self.app.c
@@ -54,21 +70,37 @@ class Karaoke:
         (partindo de onde estava, se a troca anterior ainda não tinha terminado)."""
         c, p, p0 = self.app.c, self.fade_p, self.fade_from
         lit = mix(c["sub"], c["fg"], p0)  # cor da frase que sai, no momento em que começou a sair
-        self.txt.tag_configure("cur", foreground=mix(c["sub"], c["fg"], p))
-        self.txt.tag_configure("leaving", foreground=mix(lit, self.past_color(), p))
+        cur, leaving = mix(c["sub"], c["fg"], p), mix(lit, self.past_color(), p)
+        self.txt.tag_configure("cur", foreground=cur)
+        self.txt.tag_configure("leaving", foreground=leaving)
+        self.txt.tag_configure("tr_cur", foreground=self.tr(cur))
+        self.txt.tag_configure("tr_leaving", foreground=self.tr(leaving))
 
     # ------------------------------------------------------------ conteúdo
-    def show(self, lyr, message=""):
-        """Mostra a letra (ou, sem letra, a mensagem) a partir do topo, sem destaque."""
+    def show(self, lyr, message="", trans=None):
+        """Mostra a letra (ou, sem letra, a mensagem) a partir do topo, sem destaque.
+        trans: uma tradução por linha de lyr.lines ("" = sem tradução), ou None."""
         self.stop()
         self.lyr, self.cur = lyr, -1
+        self.trans = trans if lyr and trans and len(trans) == len(lyr.lines) else None
+        self.first, self.tr_line = [], []
         txt = self.txt
         txt.configure(state="normal")
         txt.delete("1.0", "end")
         if lyr:
-            for _, line in lyr.lines:
+            n = 1
+            for i, (_, line) in enumerate(lyr.lines):
                 shown = (line or "♪") if lyr.synced else line  # frase vazia com tempo = instrumental
                 txt.insert("end", shown + "\n", () if lyr.synced else "plain")
+                self.first.append(n)
+                n += 1
+                tr = (self.trans[i] or "").strip() if self.trans else ""
+                if tr and line:
+                    txt.insert("end", tr + "\n", ("tr",) if lyr.synced else ("tr", "tr_plain"))
+                    self.tr_line.append(n)
+                    n += 1
+                else:
+                    self.tr_line.append(None)
         else:
             txt.insert("end", message, "msg")
         txt.configure(state="disabled", cursor="hand2" if lyr and lyr.synced else "arrow")
@@ -85,15 +117,17 @@ class Karaoke:
         txt = self.txt
         lit = self.fade_p  # se a troca anterior ainda não acabou, a frase sai daí
         self.stop()
-        for tag in ("cur", "past", "leaving"):
+        for tag in ("cur", "past", "leaving", "tr_cur", "tr_past", "tr_leaving"):
             txt.tag_remove(tag, "1.0", "end")
         if i < 0:
             return
         if i > 0:
-            txt.tag_add("past", "1.0", f"{i}.end")
-        txt.tag_add("cur", f"{i + 1}.0", f"{i + 1}.end")
+            txt.tag_add("past", "1.0", self.end(i - 1))
+            for k in range(i):
+                self.tag_tr("tr_past", k)
+        self.tag_phrase("cur", i)
         if 0 <= old < i <= old + 2:  # avanço normal da música: troca suave
-            txt.tag_add("leaving", f"{old + 1}.0", f"{old + 1}.end")
+            self.tag_phrase("leaving", old)
             self.fade_from, self.fade_p = lit, 0.0
             self.fade_t0 = time.monotonic()
             self.fade_scroll = self.center_delta(i) is not None
@@ -110,11 +144,30 @@ class Karaoke:
         self.cur = -2
 
     def line_at(self, e):
-        """Índice da frase clicada (só em letra sincronizada), ou None."""
-        if not (self.lyr and self.lyr.synced):
+        """Índice da frase clicada (só em letra sincronizada), ou None. Clicar na tradução
+        conta como clicar na frase."""
+        if not (self.lyr and self.lyr.synced and self.first):
             return None
-        line = int(self.txt.index(f"@{e.x},{e.y}").split(".")[0]) - 1
-        return line if 0 <= line < len(self.lyr.lines) else None
+        line = int(self.txt.index(f"@{e.x},{e.y}").split(".")[0])
+        i = bisect_right(self.first, line) - 1
+        return i if 0 <= i < len(self.lyr.lines) else None
+
+    # ------------------------------------------------------------ blocos (frase + tradução)
+    def start(self, i):
+        return f"{self.first[i]}.0"
+
+    def end(self, i):
+        """Fim do bloco da frase i (depois da tradução, se houver)."""
+        return f"{self.tr_line[i] or self.first[i]}.end"
+
+    def tag_phrase(self, state, i):
+        """Aplica o estado ("cur", "leaving") à frase i e o equivalente à sua tradução."""
+        self.txt.tag_add(state, self.start(i), f"{self.first[i]}.end")
+        self.tag_tr("tr_" + state, i)
+
+    def tag_tr(self, tag, i):
+        if self.tr_line[i]:
+            self.txt.tag_add(tag, f"{self.tr_line[i]}.0", f"{self.tr_line[i]}.end")
 
     def line_start(self, i):
         """Segundo da música em que a frase i começa."""
@@ -145,6 +198,7 @@ class Karaoke:
             self.fade_job = self.app.after(FRAME_MS, self.fade)
         else:
             self.txt.tag_remove("leaving", "1.0", "end")
+            self.txt.tag_remove("tr_leaving", "1.0", "end")
             self.fade_scroll = False
 
     def stop(self):
@@ -165,15 +219,16 @@ class Karaoke:
         """Quantos pixels rolar para a frase i ficar no meio (None se ela não estiver visível)."""
         txt = self.txt
         txt.update_idletasks()
-        first = txt.dlineinfo(f"{i + 1}.0")
-        last = txt.dlineinfo(f"{i + 1}.end")  # a frase pode ocupar mais de uma linha na tela
+        first = txt.dlineinfo(self.start(i))
+        last = txt.dlineinfo(self.end(i))  # o bloco pode ocupar mais de uma linha na tela
         if not first or not last:
             return None
         middle = (first[1] + last[1] + last[3]) // 2
         return middle - txt.winfo_height() // 2
 
     def center(self, i):
-        self.txt.see(f"{i + 1}.0")
+        self.txt.see(self.end(i))  # o bloco inteiro (frase + tradução) precisa estar visível
+        self.txt.see(self.start(i))
         delta = self.center_delta(i)
         if delta:
             self.txt.yview_scroll(delta, "pixels")

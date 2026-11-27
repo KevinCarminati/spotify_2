@@ -42,11 +42,11 @@ class LyricsSearchMixin:
 
     def update_lyrics_buttons(self):
         mode = self.lyrics_mode()
-        self.lyr_mode_btn.set(f"Busca online: {MODE_SHORT[mode]}")
         if mode == "off":
             self.lyr_search_btn.pack_forget()
         elif not self.lyr_search_btn.winfo_manager():
             self.lyr_search_btn.pack(side="left", padx=(0, 6), before=self.lyr_edit_btn)
+        self.set_lyr_btn(self.lyr_mode_btn, f"Busca online: {MODE_SHORT[mode]}")
 
     # ------------------------------------------------------------ segundo plano
     def run_bg(self, fn, done):

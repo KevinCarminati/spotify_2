@@ -58,8 +58,11 @@ class EditingMixin:
         preview.pack(fill="x", padx=18)
         label("Antes: " + os.path.basename(t.path), wraplength=430,
               justify="left").pack(fill="x", padx=18, pady=(4, 0))
-        if os.path.isfile(lrc.lyrics_path(t.path)):
-            label("A letra (.lrc) será renomeada junto.").pack(fill="x", padx=18, pady=(4, 0))
+        n_tr = len(lrc.translations_available(t.path))
+        if os.path.isfile(lrc.lyrics_path(t.path)) or n_tr:
+            what = "A letra (.lrc)" + (" e as traduções serão renomeadas" if n_tr > 1 else
+                                       " e a tradução serão renomeadas" if n_tr else " será renomeada")
+            label(what + " junto.").pack(fill="x", padx=18, pady=(4, 0))
 
         def save():
             name = self.build_filename(t, artist_var.get(), song_var.get())
