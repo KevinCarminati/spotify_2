@@ -1,0 +1,2441 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Organizador de Músicas + Player com Playlists  (visual estilo Spotify, dark/light)
+-------------------------------------------------------------------------------
+Instalação:   pip install pygame mutagen
+Execução:     python organizador_musicas.py
+
+- Biblioteca: arraste as linhas / use os botões para reordenar. Os números novos
+  aparecem na hora; "Aplicar numeração" renomeia TODOS os arquivos de uma vez.
+- Playlists: salvas em ~/.organizador_musicas/config.json (os caminhos são
+  atualizados automaticamente quando você renumera a biblioteca).
+- Botão no topo direito alterna entre modo escuro e claro (lembrado ao reabrir).
+"""
+import base64
+import json
+import os
+import queue
+import random
+import re
+import struct
+import sys
+import time
+import unicodedata
+import uuid
+import zlib
+import tkinter as tk
+import tkinter.font as tkfont
+from tkinter import ttk, filedialog, messagebox, simpledialog
+
+import pygame
+
+try:
+    from mutagen import File as MutagenFile
+except ImportError:  # duração/seek ficam limitados sem o mutagen
+    MutagenFile = None
+
+AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".flac"}
+PREFIX_RE = re.compile(r"^\s*(\d+)\s*-\s*(.*)$")
+CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".organizador_musicas")
+CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
+LIBRARY = "__biblioteca__"
+FAVORITES = "__favoritas__"
+DUPLICATES = "__duplicadas__"
+APP_NAME = "Spotify 2"
+
+PALETTES = {
+    "dark": dict(
+        side="#000000", panel="#121212", bg="#121212",
+        pill="#2a2a2a", pill_h="#3a3a3a", hover="#1f1f1f", sel="#2f2f2f",
+        fg="#ffffff", sub="#b3b3b3", accent="#1db954", accent_h="#1ed760",
+        track="#4d4d4d", hdr="#1f4d34", changed="#f5c542",
+    ),
+    "light": dict(
+        side="#e6e6e6", panel="#ffffff", bg="#ffffff",
+        pill="#ececec", pill_h="#dcdcdc", hover="#f4f4f4", sel="#e3e3e3",
+        fg="#121212", sub="#6a6a6a", accent="#1db954", accent_h="#18a34a",
+        track="#cfcfcf", hdr="#b7e8cb", changed="#b7791f",
+    ),
+}
+
+
+def norm(p):
+    return os.path.normcase(os.path.normpath(p))
+
+
+def fmt_time(sec):
+    sec = int(max(0, sec))
+    return f"{sec // 60}:{sec % 60:02d}"
+
+
+def mix(c1, c2, t):
+    a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#%02x%02x%02x" % tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+class Track:
+    def __init__(self, path):
+        self.path = os.path.normpath(path)
+        stem, self.ext = os.path.splitext(os.path.basename(self.path))
+        m = PREFIX_RE.match(stem)
+        self.old_num = m.group(1) if m else ""
+        self.title = m.group(2).strip() if m else stem.strip()
+        if " - " in self.title:
+            self.artist, self.song = [s.strip() for s in self.title.split(" - ", 1)]
+        else:
+            self.artist, self.song = "", self.title
+
+    def new_name(self, number, pad):
+        return f"{number:0{pad}d} - {self.title}{self.ext}"
+
+
+def safe_rename(pairs):
+    """Renomeia vários arquivos em duas fases (via nomes temporários),
+    evitando colisões como 0002 -> 0003 enquanto 0003 ainda existe.
+    Faz rollback se algo falhar."""
+    pairs = [(s, d) for s, d in pairs if s != d]
+    if not pairs:
+        return
+    staged = []
+    try:
+        for i, (s, d) in enumerate(pairs):
+            tmp = os.path.join(os.path.dirname(s), f".tmp_{uuid.uuid4().hex}_{i}")
+            os.rename(s, tmp)
+            staged.append((tmp, s, d))
+    except Exception:
+        for tmp, s, _ in staged:
+            os.rename(tmp, s)
+        raise
+    finished = []
+    try:
+        for tmp, s, d in staged:
+            os.rename(tmp, d)
+            finished.append((tmp, s, d))
+    except Exception:
+        for _, s, d in finished:
+            os.rename(d, s)
+        for tmp, s, _ in staged[len(finished):]:
+            os.rename(tmp, s)
+        raise
+
+
+# ---------------------------------------------------------------- widgets
+class Slider(tk.Canvas):
+    """Barra fina estilo Spotify (progresso e volume)."""
+
+    def __init__(self, parent, app, on_change=None, on_release=None, **kw):
+        kw.setdefault("width", 1)  # largura mínima: o pack expande depois
+        super().__init__(parent, height=18, highlightthickness=0, bd=0, cursor="hand2", **kw)
+        self.app = app
+        self.on_change = on_change
+        self.on_release = on_release
+        self.value = 0.0
+        self.dragging = False
+        self.hover = False
+        self.bind("<Configure>", lambda e: self.draw())
+        self.bind("<Enter>", lambda e: self._hov(True))
+        self.bind("<Leave>", lambda e: self._hov(False))
+        self.bind("<ButtonPress-1>", self._press)
+        self.bind("<B1-Motion>", self._move)
+        self.bind("<ButtonRelease-1>", self._release)
+
+    def _hov(self, v):
+        self.hover = v
+        self.draw()
+
+    def _frac(self, x):
+        w = max(1, self.winfo_width() - 12)
+        return min(1.0, max(0.0, (x - 6) / w))
+
+    def _press(self, e):
+        self.dragging = True
+        self.value = self._frac(e.x)
+        self.draw()
+        if self.on_change:
+            self.on_change(self.value)
+
+    def _move(self, e):
+        if self.dragging:
+            self.value = self._frac(e.x)
+            self.draw()
+            if self.on_change:
+                self.on_change(self.value)
+
+    def _release(self, e):
+        if self.dragging:
+            self.dragging = False
+            self.value = self._frac(e.x)
+            self.draw()
+            if self.on_release:
+                self.on_release(self.value)
+
+    def set(self, v):
+        if not self.dragging:
+            self.value = min(1.0, max(0.0, v))
+            self.draw()
+
+    def draw(self):
+        c = self.app.c
+        self.configure(bg=self.master.cget("bg"))
+        self.delete("all")
+        w, h = self.winfo_width(), self.winfo_height()
+        y = h // 2
+        x0, x1 = 6, max(7, w - 6)
+        xv = x0 + (x1 - x0) * self.value
+        self.create_line(x0, y, x1, y, width=4, fill=c["track"], capstyle="round")
+        active = self.hover or self.dragging
+        if xv > x0:
+            self.create_line(x0, y, xv, y, width=4,
+                             fill=c["accent"] if active else c["fg"], capstyle="round")
+        if active:
+            self.create_oval(xv - 6, y - 6, xv + 6, y + 6, fill=c["fg"], outline="")
+
+
+class RoundBtn(tk.Canvas):
+    """Botão circular (play)."""
+
+    def __init__(self, parent, app, size, kind, glyph, command):
+        super().__init__(parent, width=size, height=size, highlightthickness=0, bd=0, cursor="hand2")
+        self.app, self.size, self.kind, self.glyph = app, size, kind, glyph
+        self.hover = False
+        self.bind("<Button-1>", lambda e: command())
+        self.bind("<Enter>", lambda e: self._hov(True))
+        self.bind("<Leave>", lambda e: self._hov(False))
+
+    def _hov(self, v):
+        self.hover = v
+        self.draw()
+
+    def set_glyph(self, g):
+        self.glyph = g
+        self.draw()
+
+    def draw(self):
+        c = self.app.c
+        self.configure(bg=self.master.cget("bg"))
+        self.delete("all")
+        s = self.size
+        if self.kind == "accent":
+            fill = c["accent_h"] if self.hover else c["accent"]
+            glyph_color = "#000000"
+        else:
+            fill, glyph_color = c["fg"], c["bg"]
+        self._img = button_image("pause" if self.glyph == "❚❚" else "play", s, fill, glyph_color,
+                                 1.0 if self.hover else 0.94)
+        self.create_image(s // 2, s // 2, image=self._img)
+
+
+# -------------------------------------------------------------------- app
+# ------------------------------------------------------------- barra de tarefas
+# ------------------------------------------------------------------- ícone do app
+ICON_GREEN = (29, 185, 84)
+ICON_DARK = (18, 18, 18)
+ICON_BARS = (0.22, 0.38, 0.54, 0.34, 0.20)  # alturas das barras do equalizador
+
+
+def _icon_sample(u, v):
+    """Cor (r, g, b) no ponto (u, v) do ícone, ou None se for transparente."""
+    dx, dy = u - 0.5, v - 0.5
+    if dx * dx + dy * dy > 0.47 ** 2:
+        return None
+    half_w = 0.032
+    for i, h in enumerate(ICON_BARS):
+        ddx = u - (0.5 + (i - 2) * 0.115)
+        seg = max(0.0, abs(dy) - (h / 2 - half_w))
+        if ddx * ddx + seg * seg <= half_w * half_w:
+            return ICON_DARK
+    return ICON_GREEN
+
+
+def make_icon_png(size):
+    """Desenha o ícone (disco verde com barras de equalizador) e devolve um PNG RGBA.
+    Feito só com a biblioteca padrão, sem arquivos de imagem."""
+    ss = 3  # suavização das bordas (3x3 amostras por pixel)
+    rows = []
+    for y in range(size):
+        row = bytearray()
+        for x in range(size):
+            r = g = b = n = 0
+            for sy in range(ss):
+                for sx in range(ss):
+                    c = _icon_sample((x + (sx + 0.5) / ss) / size, (y + (sy + 0.5) / ss) / size)
+                    if c:
+                        r += c[0]
+                        g += c[1]
+                        b += c[2]
+                        n += 1
+            if n:
+                row += bytes((r // n, g // n, b // n, round(255 * n / (ss * ss))))
+            else:
+                row += bytes(4)
+        rows.append(b"\x00" + bytes(row))
+
+    def chunk(tag, data):
+        body = tag + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(rows), 9))
+            + chunk(b"IEND", b""))
+
+
+# ------------------------------------------------------- ícones dos botões do player
+_MASKS, _IMAGES = {}, {}
+
+
+def hex_rgb(color):
+    return int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
+
+
+class _Raster:
+    """Mini rasterizador: desenha formas simples com bordas suavizadas, sem bibliotecas."""
+    SS = 4  # 4x4 amostras por pixel
+
+    def __init__(self, size):
+        self.size = size
+        self.n = size * self.SS
+        self.g = [bytearray(self.n) for _ in range(self.n)]
+
+    def _fill(self, x0, y0, x1, y1, inside):
+        n = self.n
+        ix0, ix1 = max(0, int(x0 * n)), min(n - 1, int(x1 * n) + 1)
+        iy0, iy1 = max(0, int(y0 * n)), min(n - 1, int(y1 * n) + 1)
+        for iy in range(iy0, iy1 + 1):
+            v = (iy + 0.5) / n
+            row = self.g[iy]
+            for ix in range(ix0, ix1 + 1):
+                if inside((ix + 0.5) / n, v):
+                    row[ix] = 1
+
+    def capsule(self, p, q, r):
+        (ax, ay), (bx, by) = p, q
+        dx, dy = bx - ax, by - ay
+        ln = (dx * dx + dy * dy) or 1e-9
+
+        def inside(x, y):
+            t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / ln))
+            ex, ey = x - (ax + t * dx), y - (ay + t * dy)
+            return ex * ex + ey * ey <= r * r
+
+        self._fill(min(ax, bx) - r, min(ay, by) - r, max(ax, bx) + r, max(ay, by) + r, inside)
+
+    def poly(self, pts):  # polígono convexo
+        edges = list(zip(pts, pts[1:] + pts[:1]))
+        area = sum(a[0] * b[1] - b[0] * a[1] for a, b in edges)
+        sign = 1 if area > 0 else -1
+
+        def inside(x, y):
+            return all(sign * ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])) >= 0
+                       for a, b in edges)
+
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        self._fill(min(xs), min(ys), max(xs), max(ys), inside)
+
+    def rounded_poly(self, pts, r):  # polígono com cantos arredondados
+        self.poly(pts)
+        for a, b in zip(pts, pts[1:] + pts[:1]):
+            self.capsule(a, b, r)
+
+    def rrect(self, x0, y0, x1, y1, r):
+        def inside(x, y):
+            ex = max(x0 + r - x, 0.0, x - (x1 - r))
+            ey = max(y0 + r - y, 0.0, y - (y1 - r))
+            return ex * ex + ey * ey <= r * r
+
+        self._fill(x0, y0, x1, y1, inside)
+
+    def circle(self, cx, cy, r):
+        self.capsule((cx, cy), (cx, cy), r)
+
+    def path(self, pts, r):  # linha grossa com pontas e quinas redondas
+        for a, b in zip(pts, pts[1:]):
+            self.capsule(a, b, r)
+
+    def alpha(self):
+        s, size = self.SS, self.size
+        out = []
+        for y in range(size):
+            rows = self.g[y * s:(y + 1) * s]
+            for x in range(size):
+                out.append(round(255 * sum(sum(r[x * s:(x + 1) * s]) for r in rows) / (s * s)))
+        return out
+
+
+def _draw_glyph(r, name, dot):
+    """Desenha o ícone em um quadrado de 1x1 (coordenadas de 0 a 1)."""
+    if name == "play":      # triângulo de cantos arredondados, dentro do botão redondo
+        r.rounded_poly([(0.405, 0.325), (0.405, 0.675), (0.68, 0.50)], 0.035)
+    elif name == "pause":
+        r.rrect(0.335, 0.31, 0.445, 0.69, 0.025)
+        r.rrect(0.555, 0.31, 0.665, 0.69, 0.025)
+    elif name == "prev":
+        r.rrect(0.16, 0.22, 0.27, 0.78, 0.03)
+        r.rounded_poly([(0.84, 0.26), (0.84, 0.74), (0.40, 0.50)], 0.04)
+    elif name == "next":
+        r.rrect(0.73, 0.22, 0.84, 0.78, 0.03)
+        r.rounded_poly([(0.16, 0.26), (0.16, 0.74), (0.60, 0.50)], 0.04)
+    elif name == "shuffle":
+        r.path([(0.10, 0.30), (0.32, 0.30), (0.60, 0.70), (0.70, 0.70)], 0.04)
+        r.path([(0.10, 0.70), (0.32, 0.70), (0.60, 0.30), (0.70, 0.30)], 0.04)
+        r.rounded_poly([(0.70, 0.19), (0.70, 0.41), (0.88, 0.30)], 0.025)
+        r.rounded_poly([(0.70, 0.59), (0.70, 0.81), (0.88, 0.70)], 0.025)
+    elif name in ("repeat", "repeat1"):
+        r.path([(0.12, 0.58), (0.12, 0.42), (0.22, 0.30), (0.68, 0.30)], 0.04)
+        r.path([(0.88, 0.42), (0.88, 0.58), (0.78, 0.70), (0.32, 0.70)], 0.04)
+        r.rounded_poly([(0.68, 0.17), (0.68, 0.43), (0.88, 0.30)], 0.025)
+        r.rounded_poly([(0.32, 0.57), (0.32, 0.83), (0.12, 0.70)], 0.025)
+        if name == "repeat1":
+            r.path([(0.50, 0.42), (0.50, 0.60)], 0.03)
+            r.path([(0.43, 0.47), (0.50, 0.42)], 0.03)
+    if dot:
+        r.circle(0.5, 0.93, 0.035)
+
+
+def _icon_alpha(name, size, dot=False):
+    key = (name, size, dot)
+    if key not in _MASKS:
+        r = _Raster(size)
+        _draw_glyph(r, name, dot)
+        _MASKS[key] = r.alpha()
+    return _MASKS[key]
+
+
+def _circle_alpha(size, scale):
+    key = ("circle", size, scale)
+    if key not in _MASKS:
+        c, rad = size / 2.0, scale * size / 2.0
+        _MASKS[key] = [round(255 * max(0.0, min(1.0, rad - (((x + 0.5 - c) ** 2 + (y + 0.5 - c) ** 2) ** 0.5) + 0.5)))
+                       for y in range(size) for x in range(size)]
+    return _MASKS[key]
+
+
+def _compose(size, layers):
+    """Junta camadas (máscara de transparência + cor) e devolve um PNG."""
+    out = bytearray(size * size * 4)
+    for i in range(size * size):
+        pr = pg = pb = pa = 0.0
+        for mask, (r, g, b) in layers:
+            a = mask[i] / 255.0
+            if a:
+                k = 1.0 - a
+                pr, pg, pb, pa = r * a + pr * k, g * a + pg * k, b * a + pb * k, a + pa * k
+        if pa:
+            out[i * 4:i * 4 + 4] = bytes((round(pr / pa), round(pg / pa), round(pb / pa), round(255 * pa)))
+    raw = b"".join(b"\x00" + bytes(out[y * size * 4:(y + 1) * size * 4]) for y in range(size))
+
+    def chunk(tag, body):
+        blob = tag + body
+        return struct.pack(">I", len(body)) + blob + struct.pack(">I", zlib.crc32(blob) & 0xFFFFFFFF)
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+
+
+def glyph_image(name, size, color, dot=False):
+    """Ícone de uma cor só (anterior, próxima, aleatório, repetir)."""
+    key = ("glyph", name, size, color, dot)
+    if key not in _IMAGES:
+        png = _compose(size, [(_icon_alpha(name, size, dot), hex_rgb(color))])
+        _IMAGES[key] = tk.PhotoImage(data=base64.b64encode(png).decode("ascii"))
+    return _IMAGES[key]
+
+
+def button_image(name, size, circle_color, glyph_color, scale=1.0):
+    """Botão redondo com ▶ ou ❚❚ por dentro (estilo Spotify)."""
+    key = ("button", name, size, circle_color, glyph_color, scale)
+    if key not in _IMAGES:
+        png = _compose(size, [(_circle_alpha(size, scale), hex_rgb(circle_color)),
+                              (_icon_alpha(name, size), hex_rgb(glyph_color))])
+        _IMAGES[key] = tk.PhotoImage(data=base64.b64encode(png).decode("ascii"))
+    return _IMAGES[key]
+
+
+
+class IconBtn(tk.Canvas):
+    """Botão com ícone desenhado (anterior, próxima, aleatório, repetir)."""
+
+    def __init__(self, parent, app, name, command, size=28):
+        super().__init__(parent, width=size, height=size, highlightthickness=0, bd=0, cursor="hand2")
+        self.app, self.name, self.size = app, name, size
+        self.active = False
+        self.hover = False
+        self.bind("<Button-1>", lambda e: command())
+        self.bind("<Enter>", lambda e: self._hov(True))
+        self.bind("<Leave>", lambda e: self._hov(False))
+
+    def _hov(self, v):
+        self.hover = v
+        self.draw()
+
+    def draw(self):
+        c = self.app.c
+        self.configure(bg=self.master.cget("bg"))
+        self.delete("all")
+        color = c["accent"] if self.active else (c["fg"] if self.hover else c["sub"])
+        dot = self.active and self.name in ("shuffle", "repeat", "repeat1")
+        self._img = glyph_image(self.name, self.size, color, dot)
+        self.create_image(self.size // 2, self.size // 2, image=self._img)
+
+
+def set_app_id():
+    """Faz o Windows tratar o programa como um app próprio na barra de tarefas
+    (assim o ícone e o agrupamento ficam corretos)."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Spotify2.Player")
+    except Exception:
+        pass
+
+
+# ------------------------------------------------------- botões da miniatura
+class TaskbarButtons:
+    """Botões Anterior / Play-Pause / Próxima na miniatura da barra de tarefas (Windows).
+    Usa a interface COM ITaskbarList3 via ctypes, sem dependências extras."""
+    ID_PREV, ID_PLAY, ID_NEXT = 5001, 5002, 5003
+
+    def __init__(self, hwnd, push):
+        import ctypes
+        from ctypes import wintypes
+        self.ct, self.wt = ctypes, wintypes
+        self.hwnd, self.push = hwnd, push
+        self.done = False
+        self.obj = None
+        self.icons = {}
+        self.user32 = user32 = ctypes.WinDLL("user32")
+        self.gdi32 = ctypes.WinDLL("gdi32")
+        self.ole32 = ctypes.WinDLL("ole32")
+
+        class THUMBBUTTON(ctypes.Structure):
+            _fields_ = [("dwMask", wintypes.DWORD), ("iId", wintypes.UINT),
+                        ("iBitmap", wintypes.UINT), ("hIcon", wintypes.HICON),
+                        ("szTip", wintypes.WCHAR * 260), ("dwFlags", wintypes.DWORD)]
+        self.THUMBBUTTON = THUMBBUTTON
+
+        user32.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
+        user32.RegisterWindowMessageW.restype = wintypes.UINT
+        self.msg_created = user32.RegisterWindowMessageW("TaskbarButtonCreated")
+        try:  # deixa a mensagem passar mesmo se o app estiver como administrador
+            user32.ChangeWindowMessageFilterEx.argtypes = [
+                wintypes.HWND, wintypes.UINT, wintypes.DWORD, ctypes.c_void_p]
+            user32.ChangeWindowMessageFilterEx(hwnd, self.msg_created, 1, None)
+        except Exception:
+            pass
+
+        proto = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT,
+                                   wintypes.WPARAM, wintypes.LPARAM)
+        user32.CallWindowProcW.restype = ctypes.c_ssize_t
+        user32.CallWindowProcW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT,
+                                           wintypes.WPARAM, wintypes.LPARAM]
+        self._setter = getattr(user32, "SetWindowLongPtrW", None) or user32.SetWindowLongW
+        self._setter.restype = ctypes.c_void_p
+        self._setter.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+        commands = {self.ID_PREV: "prev", self.ID_PLAY: "play", self.ID_NEXT: "next"}
+
+        def proc(h, msg, wparam, lparam):
+            try:
+                if msg == self.msg_created:
+                    self.push("tb_init")
+                elif msg == 0x0111 and (wparam >> 16) == 0x1800:  # WM_COMMAND + THBN_CLICKED
+                    cmd = commands.get(wparam & 0xFFFF)
+                    if cmd:
+                        self.push(cmd)
+                        return 0
+            except Exception:
+                pass
+            return user32.CallWindowProcW(self._old, h, msg, wparam, lparam)
+
+        self._proc = proto(proc)  # precisa ficar guardado para não ser coletado
+        self._old = self._setter(hwnd, -4, ctypes.cast(self._proc, ctypes.c_void_p))  # GWLP_WNDPROC
+        if not self._old:
+            raise OSError("não foi possível instalar o tratador de mensagens da janela")
+
+    def release(self):
+        try:
+            self._setter(self.hwnd, -4, self._old)
+        except Exception:
+            pass
+
+    # --- COM -----------------------------------------------------------------
+    def _method(self, index, *argtypes):
+        ct = self.ct
+        proto = ct.WINFUNCTYPE(ct.c_long, ct.c_void_p, *argtypes)
+        return proto(self.vt[index])
+
+    def _create_com(self):
+        import uuid
+        ct, wt = self.ct, self.wt
+
+        class GUID(ct.Structure):
+            _fields_ = [("Data1", wt.DWORD), ("Data2", wt.WORD), ("Data3", wt.WORD),
+                        ("Data4", ct.c_ubyte * 8)]
+
+        def guid(text):
+            return GUID.from_buffer_copy(uuid.UUID(text).bytes_le)
+
+        ole = self.ole32
+        ole.CoInitialize(None)
+        ole.CoCreateInstance.restype = ct.c_long
+        ole.CoCreateInstance.argtypes = [ct.POINTER(GUID), ct.c_void_p, wt.DWORD,
+                                         ct.POINTER(GUID), ct.POINTER(ct.c_void_p)]
+        clsid = guid("56FDF344-FD6D-11d0-958A-006097C9A090")  # CLSID_TaskbarList
+        iid = guid("EA1AFB91-9E28-4B86-90E9-9E9F8A5EEFAF")    # IID_ITaskbarList3
+        ptr = ct.c_void_p()
+        hr = ole.CoCreateInstance(ct.byref(clsid), None, 1, ct.byref(iid), ct.byref(ptr))
+        if hr < 0 or not ptr.value:
+            raise OSError(f"CoCreateInstance falhou (0x{hr & 0xFFFFFFFF:08X})")
+        self.obj = ptr
+        vt_addr = ct.cast(ptr, ct.POINTER(ct.c_void_p))[0]
+        self.vt = ct.cast(vt_addr, ct.POINTER(ct.c_void_p))
+        hr = self._method(3)(self.obj)  # HrInit
+        if hr < 0:
+            raise OSError(f"HrInit falhou (0x{hr & 0xFFFFFFFF:08X})")
+
+    # --- ícones desenhados em código (branco com contorno escuro) -----------------
+    def _icon(self, name):
+        ct, wt = self.ct, self.wt
+        S = 32
+
+        def bar(x, y, xa, xb):
+            return xa <= x <= xb and 6 <= y <= 25
+
+        def tri_right(x, y, x0, x1):  # base em x0, ponta em x1
+            return x0 <= x <= x1 and abs(y - 15.5) <= 10 * (x1 - x) / (x1 - x0)
+
+        def tri_left(x, y, x0, x1):   # ponta em x0, base em x1
+            return x0 <= x <= x1 and abs(y - 15.5) <= 10 * (x - x0) / (x1 - x0)
+
+        shapes = {
+            "play": lambda x, y: tri_right(x, y, 10, 26),
+            "pause": lambda x, y: bar(x, y, 9, 14) or bar(x, y, 18, 23),
+            "prev": lambda x, y: bar(x, y, 7, 10) or tri_left(x, y, 12, 26),
+            "next": lambda x, y: bar(x, y, 21, 24) or tri_right(x, y, 5, 19),
+        }
+        f = shapes[name]
+        inside = [[bool(f(x, y)) for x in range(S)] for y in range(S)]
+        buf = bytearray(S * S * 4)  # pixels BGRA
+        for y in range(S):
+            for x in range(S):
+                if inside[y][x]:
+                    px = b"\xff\xff\xff\xff"
+                elif any(0 <= y + dy < S and 0 <= x + dx < S and inside[y + dy][x + dx]
+                         for dy in (-1, 0, 1) for dx in (-1, 0, 1)):
+                    px = b"\x28\x28\x28\xff"
+                else:
+                    continue
+                i = (y * S + x) * 4
+                buf[i:i + 4] = px
+
+        gdi, user = self.gdi32, self.user32
+        gdi.CreateBitmap.restype = wt.HBITMAP
+        gdi.CreateBitmap.argtypes = [ct.c_int, ct.c_int, wt.UINT, wt.UINT, ct.c_char_p]
+        gdi.DeleteObject.argtypes = [wt.HGDIOBJ]
+        color = gdi.CreateBitmap(S, S, 1, 32, bytes(buf))
+        mask = gdi.CreateBitmap(S, S, 1, 1, bytes(S * S // 8))
+
+        class ICONINFO(ct.Structure):
+            _fields_ = [("fIcon", wt.BOOL), ("xHotspot", wt.DWORD), ("yHotspot", wt.DWORD),
+                        ("hbmMask", wt.HBITMAP), ("hbmColor", wt.HBITMAP)]
+
+        user.CreateIconIndirect.restype = wt.HICON
+        user.CreateIconIndirect.argtypes = [ct.POINTER(ICONINFO)]
+        hicon = user.CreateIconIndirect(ct.byref(ICONINFO(True, 0, 0, mask, color)))
+        gdi.DeleteObject(color)
+        gdi.DeleteObject(mask)
+        if not hicon:
+            raise OSError("não foi possível criar o ícone")
+        return hicon
+
+    def _btn(self, bid, icon, tip):
+        b = self.THUMBBUTTON()
+        b.dwMask = 0x2 | 0x4 | 0x8  # ícone | dica | flags
+        b.iId = bid
+        b.hIcon = self.icons[icon]
+        b.szTip = tip
+        b.dwFlags = 0
+        return b
+
+    def _play_btn(self, playing):
+        return self._btn(self.ID_PLAY, "pause" if playing else "play",
+                         "Pausar" if playing else "Reproduzir")
+
+    # --- uso ------------------------------------------------------------------------
+    def add_buttons(self, playing):
+        if self.done:
+            return
+        ct, wt = self.ct, self.wt
+        try:
+            if self.obj is None:
+                self._create_com()
+            for key in ("prev", "play", "pause", "next"):
+                if key not in self.icons:
+                    self.icons[key] = self._icon(key)
+            arr = (self.THUMBBUTTON * 3)(self._btn(self.ID_PREV, "prev", "Anterior"),
+                                         self._play_btn(playing),
+                                         self._btn(self.ID_NEXT, "next", "Próxima"))
+            add = self._method(15, wt.HWND, wt.UINT, ct.POINTER(self.THUMBBUTTON))
+            self.done = add(self.obj, self.hwnd, 3, arr) >= 0  # ThumbBarAddButtons
+        except Exception as e:
+            print("Botões da miniatura da barra de tarefas indisponíveis:", e)
+
+    def update_play(self, playing):
+        if not self.done:
+            return
+        ct, wt = self.ct, self.wt
+        try:
+            arr = (self.THUMBBUTTON * 1)(self._play_btn(playing))
+            upd = self._method(16, wt.HWND, wt.UINT, ct.POINTER(self.THUMBBUTTON))
+            upd(self.obj, self.hwnd, 1, arr)  # ThumbBarUpdateButtons
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------- app
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title(APP_NAME)
+        self.set_app_icon()
+        # abre centralizado, com o último tamanho usado (sem passar do tamanho do monitor)
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        saved = self.load_config().get("win_size") or [1180, 740]
+        try:
+            w, h = max(980, int(saved[0])), max(600, int(saved[1]))
+        except Exception:
+            w, h = 1180, 740
+        w, h = min(w, sw - 40), min(h, sh - 80)
+        self.geometry(f"{w}x{h}+{(sw - w) // 2}+{max(0, (sh - h) // 2 - 20)}")
+        self.minsize(980, 600)
+        pygame.mixer.init()
+
+        self.ff = tkfont.nametofont("TkDefaultFont").actual("family")
+        self.cfg = self.load_config()
+        self.mode = self.cfg.get("theme", "dark")
+        if self.mode not in PALETTES:
+            self.mode = "dark"
+        self.c = PALETTES[self.mode]
+        self.reg_list = []
+
+        self.folder = self.cfg.get("folder", "")
+        self.playlists = self.cfg.get("playlists", {})
+        self.library = []
+        self.items = self.library
+        self.current_view = LIBRARY
+        self.side_names = [LIBRARY]
+        self.len_cache = {}
+        self.hover_row = None
+        self.order_undo = []  # histórico de ordens (para desfazer)
+        self.tick_n = 0
+        self.filter_text = ""
+        self.sort_col = None
+        self.sort_asc = True
+        self.dur_token = 0
+        self.bad_len = set()
+        self.muted = False
+        self.media_q = queue.Queue()
+        self.press_col = ""
+        self.last_play_click = 0.0
+        self.favorites = list(self.cfg.get("favorites", []))
+        self.fav_set = {norm(p) for p in self.favorites}
+        self.dup_paths = None  # resultado da busca por duplicadas (None = ainda não buscou)
+        self.dup_map = {}      # caminho -> número do grupo
+        self.queue_view = LIBRARY  # de qual lista veio a fila que está tocando
+        self.taskbar = None        # botões da miniatura na barra de tarefas (Windows)
+        self.next_pending = 0      # músicas de "tocar a seguir" ainda na frente da fila
+
+        # cabeçalho
+        self.hdr_kind = "PASTA"
+        self.hdr_title = "Biblioteca"
+        self.hdr_sub = ""
+
+        # player
+        self.queue = []
+        self.qi = -1
+        self.state = "stopped"  # stopped | playing | paused
+        self.t0 = 0.0          # instante (monotonic) em que a posição 0 "começou"
+        self.pause_pos = 0.0   # posição guardada enquanto pausado
+        self.length = 0.0
+        self.err_count = 0
+        self.playing_path = None
+        self.repeat_mode = 0
+        self.shuffle_on = False
+        self.vol = float(self.cfg.get("volume", 70))
+
+        # numeração
+        self.start_var = tk.IntVar(value=1)
+        self.pad_var = tk.IntVar(value=4)
+
+        self.drag_row = None
+        self.drag_moved = False
+        self.drag_ok = True
+
+        self.build_ui()
+        pygame.mixer.music.set_volume(self.vol / 100)
+        self.start_var.trace_add("write", self.on_numbering_change)
+        self.pad_var.trace_add("write", self.on_numbering_change)
+        self.search_var.trace_add("write", self.apply_filter)
+        self.set_titlebar()
+
+        if self.folder and os.path.isdir(self.folder):
+            self.load_folder()
+        else:
+            self.show_view(LIBRARY)
+            self.after(300, self.choose_folder)
+
+        self.restore_session()
+        self.start_media_keys()
+        self.start_taskbar_buttons()
+        self.after(100, self.poll_media)
+        self.after(250, self.tick)
+        self.after(200, self.grab_focus)
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    def set_app_icon(self):
+        """Ícone da janela e da barra de tarefas. Se existir um 'icone.ico' ao lado do
+        programa (coloque ali a logo que quiser), ele é usado; senão, usa o ícone próprio."""
+        for folder in (os.path.dirname(os.path.abspath(__file__)), os.path.dirname(sys.executable)):
+            path = os.path.join(folder, "icone.ico")
+            if os.path.exists(path):
+                try:
+                    self.iconbitmap(default=path)
+                    return
+                except tk.TclError:
+                    pass
+        try:
+            self.app_icons = [tk.PhotoImage(data=base64.b64encode(make_icon_png(n)).decode("ascii"))
+                              for n in (16, 32, 48, 64)]
+            self.iconphoto(True, *self.app_icons)
+        except Exception as e:
+            print("Não foi possível definir o ícone:", e)
+
+    # ------------------------------------------------------------ config
+    def load_config(self):
+        try:
+            with open(CONFIG_FILE, encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+
+    def current_size(self):
+        """Tamanho atual da janela (None se maximizada ou ainda não exibida)."""
+        try:
+            if self.wm_state() == "zoomed":
+                return None
+            w, h = self.winfo_width(), self.winfo_height()
+            return [w, h] if w > 300 and h > 300 else None
+        except Exception:
+            return None
+
+    def save_config(self):
+        try:
+            os.makedirs(CONFIG_DIR, exist_ok=True)
+            size = self.current_size()
+            if size:
+                self.cfg["win_size"] = size
+            self.cfg.update(folder=self.folder, playlists=self.playlists,
+                            volume=int(self.vol), theme=self.mode,
+                            favorites=self.favorites, session=self.session_data())
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(self.cfg, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            print("Erro ao salvar config:", e)
+
+    # ----------------------------------------------------------- sessão
+    def session_data(self):
+        """O que é lembrado ao fechar: lista aberta, fila, música e tempo."""
+        data = {"view": LIBRARY if self.current_view == DUPLICATES else self.current_view,
+                "queue_view": self.queue_view, "shuffle": self.shuffle_on,
+                "repeat": self.repeat_mode, "queue": [], "current": None, "pos": 0.0}
+        if self.state != "stopped" and 0 <= self.qi < len(self.queue):
+            data.update(queue=list(self.queue), current=self.queue[self.qi],
+                        pos=round(self.current_pos(), 1))
+        return data
+
+    def restore_session(self):
+        """Reabre a lista, a música e o tempo de onde parou (em pausa)."""
+        s = self.cfg.get("session") or {}
+        try:
+            self.shuffle_on = bool(s.get("shuffle", False))
+            self.repeat_mode = int(s.get("repeat", 0)) % 3
+            view = s.get("view")
+            if view in self.playlists or view == FAVORITES:
+                self.show_view(view)
+            queue = [p for p in s.get("queue", []) if os.path.exists(p)]
+            cur = s.get("current")
+            if queue and cur and os.path.exists(cur):
+                normed = [norm(p) for p in queue]
+                if norm(cur) in normed:
+                    self.queue = queue
+                    self.qi = normed.index(norm(cur))
+                    self.queue_view = s.get("queue_view", view or LIBRARY)
+                    self.load_paused(cur, float(s.get("pos", 0.0)))
+            self.update_player_icons()
+        except Exception as e:
+            print("Não foi possível restaurar a sessão:", e)
+
+    def load_paused(self, path, pos):
+        pygame.mixer.music.load(path)
+        self.length = self.get_length(path)
+        if self.length > 0:
+            pos = max(0.0, min(pos, self.length - 1))
+        try:
+            pygame.mixer.music.set_volume(0)  # evita qualquer estalo ao posicionar
+            try:
+                pygame.mixer.music.play(start=pos)
+            except pygame.error:
+                pygame.mixer.music.play()
+                pos = 0.0
+            pygame.mixer.music.pause()
+        finally:
+            pygame.mixer.music.set_volume(self.vol / 100)
+        self.pause_pos = pos
+        self.state = "paused"
+        self.playing_path = norm(path)
+        t = Track(path)
+        self.np_title.config(text=t.song)
+        self.np_artist.config(text=t.artist)
+        self.cur_lbl.config(text=fmt_time(pos))
+        self.tot_lbl.config(text=fmt_time(self.length) if self.length else "--:--")
+        if self.length > 0:
+            self.prog.set(pos / self.length)
+        self.mark_playing()
+        for i, it in enumerate(self.items):
+            if norm(it.path) == self.playing_path:
+                self.tree.selection_set(str(i))
+                self.tree.see(str(i))
+                break
+
+    # ------------------------------------------------------------- tema
+    def reg(self, w, fn=None, **keys):
+        """Registra um widget para ser repintado quando o tema muda."""
+        self.reg_list.append((w, keys, fn))
+        self.paint(w, keys, fn)
+        return w
+
+    def paint(self, w, keys, fn):
+        if keys:
+            w.configure(**{k: self.c[v] for k, v in keys.items()})
+        if fn:
+            fn(w, self.c)
+
+    def make_btn(self, parent, text, cmd, kind="pill", font=None, padx=14, pady=7):
+        b = tk.Label(parent, text=text, cursor="hand2", padx=padx, pady=pady,
+                     font=font or (self.ff, 10, "bold"))
+        b.kind = kind
+        b.active = False
+        b.bind("<Button-1>", lambda e: cmd())
+        b.bind("<Enter>", lambda e: self.paint_btn(b, True))
+        b.bind("<Leave>", lambda e: self.paint_btn(b, False))
+        self.reg(b, fn=lambda w, c: self.paint_btn(w, False))
+        return b
+
+    def paint_btn(self, b, hover):
+        c = self.c
+        if b.kind == "accent":
+            b.config(bg=c["accent_h"] if hover else c["accent"], fg="#000000")
+        elif b.kind == "pill":
+            b.config(bg=c["pill_h"] if hover else c["pill"], fg=c["fg"])
+        else:  # ícone
+            fg = c["accent"] if b.active else (c["fg"] if hover else c["sub"])
+            b.config(bg=b.master.cget("bg"), fg=fg)
+
+    def config_styles(self):
+        c, st, ff = self.c, self.style, self.ff
+        st.configure("Spot.Treeview", background=c["bg"], fieldbackground=c["bg"],
+                     foreground=c["fg"], borderwidth=0, relief="flat", rowheight=40, font=(ff, 10))
+        st.layout("Spot.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+        # sem cor de texto fixa para "selected": assim as tags (verde = tocando,
+        # amarelo = vai mudar) continuam valendo mesmo com a linha selecionada
+        st.map("Spot.Treeview", background=[("selected", c["sel"])], foreground=[])
+        st.configure("Spot.Treeview.Heading", background=c["bg"], foreground=c["sub"],
+                     relief="flat", borderwidth=0, bordercolor=c["bg"], lightcolor=c["bg"],
+                     darkcolor=c["bg"], font=(ff, 9, "bold"), padding=(8, 10))
+        st.map("Spot.Treeview.Heading", background=[("active", c["bg"])],
+               foreground=[("active", c["fg"])])
+        st.layout("Spot.Vertical.TScrollbar", [
+            ("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
+                ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
+        st.configure("Spot.Vertical.TScrollbar", background=c["track"], troughcolor=c["bg"],
+                     bordercolor=c["bg"], lightcolor=c["track"], darkcolor=c["track"],
+                     gripcount=0, width=10)
+        st.map("Spot.Vertical.TScrollbar", background=[("active", c["sub"])])
+        st.configure("Spot.TSpinbox", fieldbackground=c["pill"], background=c["pill"],
+                     foreground=c["fg"], arrowcolor=c["fg"], bordercolor=c["pill"],
+                     lightcolor=c["pill"], darkcolor=c["pill"], insertcolor=c["fg"],
+                     selectbackground=c["accent"], selectforeground="#000000")
+
+    def config_tags(self):
+        c = self.c
+        self.tree.tag_configure("changed", foreground=c["changed"])
+        self.tree.tag_configure("playing", foreground=c["accent"])
+        self.tree.tag_configure("hover", background=c["hover"])
+
+    def apply_theme(self):
+        self.c = PALETTES[self.mode]
+        self.configure(bg=self.c["side"])
+        self.config_styles()
+        for w, keys, fn in self.reg_list:
+            self.paint(w, keys, fn)
+        self.config_tags()
+        self.update_theme_btn()
+        self.update_player_icons()
+        self.refresh_side()
+        self.draw_header()
+        self.set_titlebar()
+
+    def toggle_theme(self):
+        self.mode = "light" if self.mode == "dark" else "dark"
+        self.apply_theme()
+        self.save_config()
+
+    def update_theme_btn(self):
+        self.theme_btn.config(text="☀  Modo claro" if self.mode == "dark" else "☾  Modo escuro")
+
+    def set_titlebar(self):
+        """Barra de título escura/clara no Windows 10/11 (ignorado em outros sistemas)."""
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            self.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(self.winfo_id())
+            val = ctypes.c_int(1 if self.mode == "dark" else 0)
+            for attr in (20, 19):
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    hwnd, attr, ctypes.byref(val), ctypes.sizeof(val))
+        except Exception:
+            pass
+
+    def themed_menu(self, parent):
+        c = self.c
+        return tk.Menu(parent, tearoff=0, bg=c["pill"], fg=c["fg"], activebackground=c["accent"],
+                       activeforeground="#000000", bd=0, relief="flat", font=(self.ff, 10))
+
+    # ---------------------------------------------------------------- UI
+    def build_ui(self):
+        self.style = ttk.Style(self)
+        try:
+            self.style.theme_use("clam")
+        except tk.TclError:
+            pass
+        self.config_styles()
+        self.configure(bg=self.c["side"])
+        self.grid_rowconfigure(0, weight=1)
+        self.grid_columnconfigure(0, weight=1)
+
+        body = self.reg(tk.Frame(self), bg="side")
+        body.grid(row=0, column=0, sticky="nsew", padx=8, pady=(8, 0))
+        body.grid_rowconfigure(0, weight=1)
+        body.grid_columnconfigure(1, weight=1)
+
+        self.build_sidebar(body)
+        self.build_main(body)
+        self.build_player()
+        self.config_tags()
+        self.update_theme_btn()
+
+        # atalhos (não atrapalham quando você digita em uma caixa de texto)
+        self.bind_all("<space>", self.guarded(self.toggle_pause))
+        self.bind_all("<Control-Right>", self.guarded(lambda: self.next_track(auto=False)))
+        self.bind_all("<Control-Left>", self.guarded(self.prev_track))
+        self.bind_all("<Control-f>", lambda e: (self.search_entry.focus_set(),
+                                                self.search_entry.select_range(0, "end"), "break")[2])
+
+    def build_sidebar(self, body):
+        side = self.reg(tk.Frame(body, width=270), bg="panel")
+        side.grid(row=0, column=0, sticky="ns", padx=(0, 8))
+        side.pack_propagate(False)
+        self.reg(tk.Label(side, text=f"♫  {APP_NAME}", anchor="w", padx=18, pady=16,
+                          font=(self.ff, 15, "bold")), bg="panel", fg="accent").pack(fill="x")
+        self.reg(tk.Label(side, text="SUA BIBLIOTECA", anchor="w", padx=18, pady=4,
+                          font=(self.ff, 8, "bold")), bg="panel", fg="sub").pack(fill="x")
+        self.side_list = self.reg(tk.Frame(side), bg="panel")
+        self.side_list.pack(fill="both", expand=True, pady=4)
+        self.make_btn(side, "＋  Nova playlist",
+                      lambda: self.new_playlist(open_it=True)).pack(fill="x", padx=12, pady=12)
+
+    def build_main(self, body):
+        main = self.reg(tk.Frame(body), bg="bg")
+        main.grid(row=0, column=1, sticky="nsew")
+
+        # cabeçalho com degradê
+        self.hdr = tk.Canvas(main, height=150, highlightthickness=0, bd=0)
+        self.hdr.pack(fill="x")
+        self.hdr.bind("<Configure>", lambda e: self.draw_header())
+        self.theme_btn = self.make_btn(main, "", self.toggle_theme, kind="pill")
+        self.theme_btn.place(relx=1.0, x=-16, y=14, anchor="ne")
+
+        # barra de ações
+        actions = self.reg(tk.Frame(main), bg="bg")
+        actions.pack(fill="x", padx=20, pady=(10, 4))
+        self.play_all_btn = RoundBtn(actions, self, 52, "accent", "▶", self.play_all)
+        self.reg(self.play_all_btn, fn=lambda w, c: w.draw())
+        self.play_all_btn.pack(side="left", padx=(0, 14))
+        for text, cmd in (("⬆", lambda: self.move_block(-1)), ("⬇", lambda: self.move_block(1)),
+                          ("⤒ Topo", lambda: self.move_selected_to(0)),
+                          ("⤓ Fim", lambda: self.move_selected_to(10 ** 9)),
+                          ("Mover para…", self.ask_move_to), ("↶", self.undo_order)):
+            self.make_btn(actions, text, cmd).pack(side="left", padx=3)
+        self.add_btn = self.make_btn(actions, "＋ Playlist ▾", self.popup_add_menu)
+        self.add_btn.pack(side="left", padx=(12, 3))
+        self.dup_btn = self.make_btn(actions, "⧉ Duplicadas ▾", self.popup_dup_menu)
+        self.dup_btn.pack(side="left", padx=3)
+
+        self.pl_tools = self.reg(tk.Frame(actions), bg="bg")
+        for text, cmd in (("− Remover", self.remove_from_playlist),
+                          ("＋ Arquivos", self.add_files_to_playlist),
+                          ("✎ Renomear", lambda: self.rename_playlist()),
+                          ("✕ Excluir", lambda: self.delete_playlist())):
+            self.make_btn(self.pl_tools, text, cmd).pack(side="left", padx=3)
+
+        # barra da biblioteca (numeração)
+        self.lib_holder = self.reg(tk.Frame(main), bg="bg")
+        self.lib_holder.pack(fill="x", padx=20)
+        self.lib_bar = self.reg(tk.Frame(self.lib_holder), bg="bg")
+        self.lib_bar.pack(fill="x", pady=(6, 2))
+        self.make_btn(self.lib_bar, "📂 Pasta", self.choose_folder).pack(side="left")
+        self.reg(tk.Label(self.lib_bar, text="  Começar em", font=(self.ff, 9)),
+                 bg="bg", fg="sub").pack(side="left")
+        ttk.Spinbox(self.lib_bar, from_=0, to=99999, width=6, style="Spot.TSpinbox",
+                    textvariable=self.start_var).pack(side="left", padx=(4, 0))
+        self.reg(tk.Label(self.lib_bar, text="  Dígitos", font=(self.ff, 9)),
+                 bg="bg", fg="sub").pack(side="left")
+        ttk.Spinbox(self.lib_bar, from_=1, to=8, width=3, style="Spot.TSpinbox",
+                    textvariable=self.pad_var).pack(side="left", padx=(4, 12))
+        self.make_btn(self.lib_bar, "✔ Aplicar numeração", self.apply_numbering,
+                      kind="accent").pack(side="left", padx=3)
+        self.make_btn(self.lib_bar, "↩ Desfazer", self.undo_rename).pack(side="left", padx=3)
+        self.make_btn(self.lib_bar, "⟳ Recarregar", self.load_folder).pack(side="left", padx=3)
+
+        # busca
+        sbar = self.reg(tk.Frame(main), bg="bg")
+        sbar.pack(fill="x", padx=20, pady=(6, 0))
+        self.sbar = sbar
+        self.reg(tk.Label(sbar, text="🔍  Buscar", font=(self.ff, 10)), bg="bg", fg="sub").pack(side="left")
+        self.search_var = tk.StringVar()
+        self.search_entry = tk.Entry(sbar, textvariable=self.search_var, relief="flat", bd=0,
+                                     font=(self.ff, 10), highlightthickness=1)
+        self.reg(self.search_entry, fn=lambda w, c: w.config(
+            bg=c["pill"], fg=c["fg"], insertbackground=c["fg"],
+            highlightbackground=c["pill"], highlightcolor=c["accent"],
+            selectbackground=c["accent"], selectforeground="#000000"))
+        self.search_entry.pack(side="left", fill="x", expand=True, ipady=6, padx=(8, 6))
+        self.make_btn(sbar, "✕", self.clear_search, kind="icon", padx=8, pady=4).pack(side="left")
+        self.search_entry.bind("<Escape>", lambda e: (self.clear_search(), "break")[1])
+        self.search_entry.bind("<Return>", lambda e: self.tree.focus_set())
+
+        # lista de músicas
+        tf = self.reg(tk.Frame(main), bg="bg")
+        tf.pack(fill="both", expand=True, padx=(12, 8), pady=(6, 8))
+        cols = ("new", "song", "artist", "dur", "old")
+        self.tree = ttk.Treeview(tf, columns=cols, show="headings", selectmode="extended",
+                                 style="Spot.Treeview")
+        self.tree.column("new", width=90, anchor="center", stretch=False)
+        self.tree.column("song", width=360, anchor="w")
+        self.tree.column("artist", width=260, anchor="w")
+        self.tree.column("dur", width=80, anchor="center", stretch=False)
+        self.tree.column("old", width=115, anchor="center", stretch=False)
+        vs = ttk.Scrollbar(tf, orient="vertical", style="Spot.Vertical.TScrollbar",
+                           command=self.tree.yview)
+        self.tree.configure(yscrollcommand=vs.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        vs.pack(side="right", fill="y")
+
+        self.tree.bind("<ButtonPress-1>", self.on_press, add="+")
+        self.tree.bind("<B1-Motion>", self.on_motion, add="+")
+        self.tree.bind("<ButtonRelease-1>", self.on_release, add="+")
+        self.tree.bind("<Motion>", self.on_hover_motion)
+        self.tree.bind("<Leave>", lambda e: (self.set_hover(None), self.tree.configure(cursor="")))
+        self.tree.bind("<<TreeviewSelect>>", self.on_tree_select)
+        self.tree.bind("<Double-1>", self.on_double_click)
+        self.tree.bind("<Return>", lambda e: self.play_selected())
+        self.tree.bind("<space>", lambda e: (self.toggle_pause(), "break")[1])
+        self.tree.bind("<Delete>", lambda e: self.remove_from_playlist())
+        self.tree.bind("<Control-z>", lambda e: self.undo_order())
+        self.tree.bind("<F2>", lambda e: self.edit_name())
+        self.tree.bind("<Alt-Up>", lambda e: self.move_block(-1))
+        self.tree.bind("<Alt-Down>", lambda e: self.move_block(1))
+        self.tree.bind("<Button-3>", self.on_right_click)
+        self.tree.bind("<Button-2>", self.on_right_click)
+
+    def build_player(self):
+        bar = self.reg(tk.Frame(self, height=92), bg="side")
+        bar.grid(row=1, column=0, sticky="ew", padx=12, pady=(6, 8))
+        bar.grid_propagate(False)
+        bar.grid_rowconfigure(0, weight=1)
+        bar.grid_columnconfigure(0, weight=1, uniform="p")
+        bar.grid_columnconfigure(1, weight=2, uniform="p")
+        bar.grid_columnconfigure(2, weight=1, uniform="p")
+
+        # esquerda: tocando agora
+        left = self.reg(tk.Frame(bar), bg="side")
+        left.grid(row=0, column=0, sticky="w")
+        self.np_title = self.reg(tk.Label(left, text="Nada tocando", anchor="w", width=30,
+                                          font=(self.ff, 11, "bold")), bg="side", fg="fg")
+        self.np_title.pack(anchor="w")
+        self.np_artist = self.reg(tk.Label(left, text="", anchor="w", width=34,
+                                           font=(self.ff, 9)), bg="side", fg="sub")
+        self.np_artist.pack(anchor="w")
+
+        # centro: controles + progresso
+        center = self.reg(tk.Frame(bar), bg="side")
+        center.grid(row=0, column=1, sticky="ew")
+        ctl = self.reg(tk.Frame(center), bg="side")
+        ctl.pack(pady=(6, 0))
+        self.shuffle_btn = IconBtn(ctl, self, "shuffle", self.toggle_shuffle)
+        self.reg(self.shuffle_btn, fn=lambda w, c: w.draw())
+        self.shuffle_btn.pack(side="left", padx=8)
+        prev_btn = IconBtn(ctl, self, "prev", self.prev_track)
+        self.reg(prev_btn, fn=lambda w, c: w.draw())
+        prev_btn.pack(side="left", padx=8)
+        self.play_round = RoundBtn(ctl, self, 44, "white", "▶", self.toggle_pause)
+        self.reg(self.play_round, fn=lambda w, c: w.draw())
+        self.play_round.pack(side="left", padx=8)
+        next_btn = IconBtn(ctl, self, "next", lambda: self.next_track(auto=False))
+        self.reg(next_btn, fn=lambda w, c: w.draw())
+        next_btn.pack(side="left", padx=8)
+        self.repeat_btn = IconBtn(ctl, self, "repeat", self.cycle_repeat)
+        self.reg(self.repeat_btn, fn=lambda w, c: w.draw())
+        self.repeat_btn.pack(side="left", padx=8)
+
+        prog = self.reg(tk.Frame(center), bg="side")
+        prog.pack(fill="x", pady=(2, 0))
+        self.cur_lbl = self.reg(tk.Label(prog, text="0:00", width=6, font=(self.ff, 9)),
+                                bg="side", fg="sub")
+        self.cur_lbl.pack(side="left")
+        self.prog = Slider(prog, self,
+                           on_change=lambda f: self.cur_lbl.config(text=fmt_time(f * self.length)),
+                           on_release=self.on_seek_release)
+        self.reg(self.prog, fn=lambda w, c: w.draw())
+        self.prog.pack(side="left", fill="x", expand=True)
+        self.tot_lbl = self.reg(tk.Label(prog, text="0:00", width=6, font=(self.ff, 9)),
+                                bg="side", fg="sub")
+        self.tot_lbl.pack(side="left")
+
+        # direita: volume
+        right = self.reg(tk.Frame(bar), bg="side")
+        right.grid(row=0, column=2, sticky="e")
+        self.vol_btn = self.make_btn(right, "🔊", self.toggle_mute, kind="icon",
+                                     font=(self.ff, 12), padx=6, pady=2)
+        self.vol_btn.pack(side="left")
+        self.vol_slider = Slider(right, self, width=110,
+                                 on_change=lambda f: self.set_volume(f * 100))
+        self.reg(self.vol_slider, fn=lambda w, c: w.draw())
+        self.vol_slider.pack(side="left", padx=(2, 0))
+        self.vol_lbl = self.reg(tk.Label(right, text="", width=5, anchor="w", font=(self.ff, 9)),
+                                bg="side", fg="sub")
+        self.vol_lbl.pack(side="left", padx=(4, 0))
+        self.update_volume_ui()
+
+    def update_player_icons(self):
+        self.shuffle_btn.active = self.shuffle_on
+        self.shuffle_btn.draw()
+        self.repeat_btn.active = self.repeat_mode > 0
+        self.repeat_btn.name = "repeat1" if self.repeat_mode == 2 else "repeat"
+        self.repeat_btn.draw()
+        glyph = "❚❚" if self.state == "playing" else "▶"
+        self.play_round.set_glyph(glyph)
+        # o play verde é da lista aberta: só vira pause se for ela que está tocando
+        here = self.state == "playing" and self.queue_view == self.current_view
+        self.play_all_btn.set_glyph("❚❚" if here else "▶")
+        if self.taskbar:
+            self.taskbar.update_play(self.state == "playing")
+        if self.hover_row:
+            self.refresh_row(self.hover_row)
+
+    # ---------------------------------------------------------- cabeçalho
+    def draw_header(self):
+        cv, c = self.hdr, self.c
+        cv.delete("all")
+        w, h = cv.winfo_width(), cv.winfo_height()
+        if w < 20:
+            return
+        cv.configure(bg=c["bg"])
+        for i in range(0, h, 2):
+            cv.create_rectangle(0, i, w, i + 2, fill=mix(c["hdr"], c["bg"], i / h), outline="")
+        cv.create_text(24, 36, anchor="w", text=self.hdr_kind, fill=c["fg"], font=(self.ff, 9, "bold"))
+        cv.create_text(24, 80, anchor="w", text=self.hdr_title, fill=c["fg"], font=(self.ff, 32, "bold"))
+        cv.create_text(24, 124, anchor="w", text=self.hdr_sub, fill=c["sub"], font=(self.ff, 10),
+                       width=max(100, w - 48))
+
+    def set_info(self, text):
+        self.hdr_sub = text
+        self.draw_header()
+
+    # ---------------------------------------------------------- biblioteca
+    def choose_folder(self):
+        path = filedialog.askdirectory(
+            title="Escolha a pasta com as músicas",
+            initialdir=self.folder or os.path.expanduser("~"))
+        if path:
+            self.folder = os.path.normpath(path)
+            self.save_config()
+            self.load_folder()
+
+    def load_folder(self):
+        if not self.folder or not os.path.isdir(self.folder):
+            return
+        files = [os.path.join(self.folder, f) for f in os.listdir(self.folder)
+                 if os.path.splitext(f)[1].lower() in AUDIO_EXTS and not f.startswith(".tmp_")]
+        tracks = [Track(p) for p in files]
+        tracks.sort(key=lambda t: (int(t.old_num) if t.old_num else 10 ** 12, t.title.lower()))
+        self.library[:] = tracks
+        self.dup_paths, self.dup_map = None, {}
+        widest = max([len(t.old_num) for t in tracks] + [4, len(str(len(tracks)))])
+        self.pad_var.set(widest)
+        self.show_view(LIBRARY)
+
+    def numbering(self):
+        try:
+            start = max(0, int(self.start_var.get()))
+        except Exception:
+            start = 1
+        try:
+            pad = max(1, int(self.pad_var.get()))
+        except Exception:
+            pad = 4
+        pad = max(pad, len(str(start + max(len(self.library), 1) - 1)))
+        return start, pad
+
+    def on_numbering_change(self, *_):
+        if self.current_view == LIBRARY and hasattr(self, "tree"):
+            self.refresh_tree()
+
+    def apply_numbering(self):
+        if self.current_view != LIBRARY or not self.library:
+            messagebox.showinfo("Aplicar numeração", "Vá para a 'Biblioteca' para renumerar os arquivos.")
+            return
+        start, pad = self.numbering()
+        pairs = [(t.path, os.path.join(self.folder, t.new_name(start + i, pad)))
+                 for i, t in enumerate(self.library)]
+        changes = [(s, d) for s, d in pairs if s != d]
+        if not changes:
+            messagebox.showinfo("Aplicar numeração", "Os arquivos já estão com a numeração correta.")
+            return
+        sources = {norm(s) for s, _ in pairs}
+        for _, d in changes:
+            if os.path.exists(d) and norm(d) not in sources:
+                messagebox.showerror("Conflito", f"Já existe um arquivo com o nome:\n{os.path.basename(d)}")
+                return
+        if not messagebox.askyesno("Aplicar numeração",
+                                   f"{len(changes)} arquivo(s) serão renomeados. Continuar?"):
+            return
+        self.stop()
+        try:
+            pygame.mixer.music.unload()
+        except Exception:
+            pass
+        try:
+            safe_rename(changes)
+        except Exception as e:
+            messagebox.showerror("Erro ao renomear", f"{e}\n\nNenhuma alteração foi mantida.")
+            self.load_folder()
+            return
+        self.update_playlist_paths({norm(s): d for s, d in changes})
+        self.cfg["last_rename"] = [[d, s] for s, d in changes]
+        self.dup_paths, self.dup_map = None, {}
+        self.library[:] = [Track(d) for _, d in pairs]
+        self.order_undo.clear()
+        self.save_config()
+        self.refresh_tree()
+        messagebox.showinfo("Pronto", f"{len(changes)} arquivo(s) renomeados.")
+
+    def undo_rename(self):
+        log = self.cfg.get("last_rename")
+        if not log:
+            messagebox.showinfo("Desfazer", "Não há renomeação para desfazer.")
+            return
+        pairs = [(cur, orig) for cur, orig in log]
+        if not all(os.path.exists(c) for c, _ in pairs):
+            messagebox.showerror("Desfazer", "Alguns arquivos mudaram desde a última renumeração; "
+                                             "não é possível desfazer.")
+            return
+        if not messagebox.askyesno("Desfazer", f"Restaurar os nomes originais de {len(pairs)} arquivo(s)?"):
+            return
+        self.stop()
+        try:
+            pygame.mixer.music.unload()
+        except Exception:
+            pass
+        try:
+            safe_rename(pairs)
+        except Exception as e:
+            messagebox.showerror("Erro", str(e))
+            return
+        self.update_playlist_paths({norm(c): o for c, o in pairs})
+        self.cfg["last_rename"] = None
+        self.save_config()
+        self.load_folder()
+
+    def update_playlist_paths(self, mapping):
+        for name, paths in self.playlists.items():
+            self.playlists[name] = [mapping.get(norm(p), p) for p in paths]
+        self.favorites = [mapping.get(norm(p), p) for p in self.favorites]
+        self.fav_set = {norm(p) for p in self.favorites}
+
+    # --------------------------------------------------------------- views
+    def show_view(self, name):
+        self.order_undo.clear()
+        self.sort_col = None
+        self.filter_text = ""
+        if self.search_var.get():
+            self.search_var.set("")
+        self.current_view = name
+        if name == LIBRARY:
+            self.items = self.library
+            self.hdr_kind, self.hdr_title = "PASTA", "Biblioteca"
+            self.pl_tools.pack_forget()
+            self.lib_holder.pack(fill="x", padx=20, before=self.sbar)
+        else:
+            if name == FAVORITES:
+                self.items = [Track(p) for p in self.favorites if os.path.exists(p)]
+                self.hdr_kind, self.hdr_title = "LISTA", "Favoritas"
+            elif name == DUPLICATES:
+                self.items = [Track(p) for p in (self.dup_paths or [])]
+                self.hdr_kind, self.hdr_title = "DUPLICADAS", "Músicas repetidas"
+            else:
+                self.items = [Track(p) for p in self.playlists.get(name, [])]
+                self.hdr_kind, self.hdr_title = "PLAYLIST", name
+            self.lib_holder.pack_forget()
+            self.pl_tools.pack_forget()
+            if name not in (FAVORITES, DUPLICATES):
+                self.pl_tools.pack(side="left", padx=(12, 0))
+        self.update_headings()
+        self.refresh_side()
+        self.refresh_tree(select=[])
+        self.update_player_icons()
+
+    def refresh_side(self):
+        for w in self.side_list.winfo_children():
+            w.destroy()
+        self.side_names = [LIBRARY] + list(self.playlists)
+        self.side_row(LIBRARY, "Biblioteca", len(self.library), "☰")
+        self.side_row(FAVORITES, "Favoritas", len(self.favorites), "♥")
+        if self.dup_paths is not None:
+            self.side_row(DUPLICATES, "Duplicadas", len(self.dup_paths), "⧉")
+        for n in self.playlists:
+            self.side_row(n, n, len(self.playlists[n]), "♪")
+
+    def side_row(self, name, label, count, icon):
+        c = self.c
+        selected = name == self.current_view
+        bg = c["pill"] if selected else c["panel"]
+        row = tk.Frame(self.side_list, bg=bg, cursor="hand2")
+        row.pack(fill="x", padx=8, pady=1)
+        l1 = tk.Label(row, text=f"{icon}   {label}", bg=bg, anchor="w", padx=10, pady=9,
+                      fg=c["fg"] if selected else c["sub"],
+                      font=(self.ff, 10, "bold" if selected else "normal"))
+        l1.pack(side="left", fill="x", expand=True)
+        l2 = tk.Label(row, text=str(count), bg=bg, fg=c["sub"], font=(self.ff, 9), padx=10)
+        l2.pack(side="right")
+
+        def paint(bg_):
+            for w in (row, l1, l2):
+                w.config(bg=bg_)
+
+        for w in (row, l1, l2):
+            w.bind("<Button-1>", lambda e, n=name: self.show_view(n) if n != self.current_view else None)
+            if not selected:
+                w.bind("<Enter>", lambda e: paint(c["hover"]))
+                w.bind("<Leave>", lambda e: paint(c["panel"]))
+            if name not in (LIBRARY, FAVORITES, DUPLICATES):
+                w.bind("<Button-3>", lambda e, n=name: self.playlist_menu(e, n))
+                w.bind("<Button-2>", lambda e, n=name: self.playlist_menu(e, n))
+
+    def playlist_menu(self, e, name):
+        menu = self.themed_menu(self)
+        menu.add_command(label="Abrir", command=lambda: self.show_view(name))
+        menu.add_command(label="Renomear…", command=lambda: self.rename_playlist(name))
+        menu.add_command(label="Excluir", command=lambda: self.delete_playlist(name))
+        menu.tk_popup(e.x_root, e.y_root)
+
+    def row_info(self, i, t, start, pad):
+        lib = self.current_view == LIBRARY
+        if lib:
+            num = f"{start + i:0{pad}d}"
+            changed = os.path.basename(t.path) != t.new_name(start + i, pad)
+        elif self.current_view == DUPLICATES:
+            num, changed = f"G{self.dup_map.get(norm(t.path), '?')}", False
+        else:
+            num, changed = str(i + 1), False
+        playing = bool(self.playing_path) and norm(t.path) == self.playing_path
+        if str(i) == self.hover_row:  # botão de play/pause ao passar o mouse
+            glyph = "❚❚" if (playing and self.state == "playing") else "▶"
+            shown = f"{glyph} {num}"
+        else:
+            shown = f"▶ {num}" if playing else num
+        tags = ("playing",) if playing else (("changed",) if changed else ())
+        song = ("♥ " if norm(t.path) in self.fav_set else "") + t.song
+        return (shown, song, t.artist, self.dur_text(t.path), t.old_num or "—"), tags, changed
+
+    def refresh_tree(self, select=None):
+        if select is None:
+            select = self.selected_indices()
+        yview = self.tree.yview()[0]
+        self.hover_row = None
+        self.tree.delete(*self.tree.get_children())
+        start, pad = self.numbering()
+        changed_count = 0
+        shown_ids = self.visible_indices()
+        shown_set = set(shown_ids)
+        for i, t in enumerate(self.items):
+            vals, tags, changed = self.row_info(i, t, start, pad)
+            changed_count += changed
+            if i in shown_set:
+                self.tree.insert("", "end", iid=str(i), values=vals, tags=tags)
+        count_txt = (f"{len(shown_ids)} de {len(self.items)} músicas" if self.filter_text
+                     else f"{len(self.items)} músicas")
+        valid = [str(i) for i in select if i in shown_set]
+        if valid:
+            self.tree.selection_set(valid)
+            self.tree.see(valid[0])
+        else:
+            self.tree.yview_moveto(yview)
+        if self.current_view == LIBRARY:
+            where = self.folder or "nenhuma pasta escolhida"
+            self.set_info(f"{count_txt}  •  {changed_count} serão renomeadas ao aplicar "
+                          f"(números em amarelo)\n{where}")
+        elif self.current_view == DUPLICATES:
+            self.set_info(f"{count_txt} em {len(set(self.dup_map.values()))} grupos  •  "
+                          "a coluna GRUPO mostra quais se repetem")
+        else:
+            self.set_info(count_txt)
+        self.schedule_durations(shown_ids)
+        self.refresh_side()
+
+    def mark_playing(self):
+        for iid in self.tree.get_children():
+            self.refresh_row(iid)
+
+    def refresh_row(self, iid):
+        try:
+            i = int(iid)
+            if i >= len(self.items) or not self.tree.exists(iid):
+                return
+        except (ValueError, tk.TclError):
+            return
+        start, pad = self.numbering()
+        vals, tags, _ = self.row_info(i, self.items[i], start, pad)
+        if iid == self.hover_row and iid not in self.tree.selection():
+            tags = tags + ("hover",)
+        self.tree.item(iid, values=vals, tags=tags)
+
+    def set_hover(self, row):
+        if row == self.hover_row:
+            return
+        old = self.hover_row
+        self.hover_row = row
+        if old:
+            self.refresh_row(old)
+        if row:
+            self.refresh_row(row)
+
+    def on_hover_motion(self, e):
+        row = self.tree.identify_row(e.y)
+        self.set_hover(row or None)
+        col = self.tree.identify_column(e.x)
+        self.tree.configure(cursor="hand2" if row and col == "#1" else "")
+
+    def on_tree_select(self, _):
+        if self.hover_row:
+            self.refresh_row(self.hover_row)
+
+    # ------------------------------------------------------------ reordenar
+    def selected_indices(self):
+        try:
+            return sorted(int(i) for i in self.tree.selection())
+        except Exception:
+            return []
+
+    def after_edit(self, select=None):
+        if self.current_view != LIBRARY:
+            self.save_playlist()
+        self.refresh_tree(select)
+
+    def move_block(self, delta):
+        idx = self.selected_indices()
+        if not idx or self.reorder_blocked():
+            return "break"
+        items = self.items
+        snap = list(items)
+        if delta < 0:
+            if idx[0] == 0:
+                return "break"
+            for i in idx:
+                items[i - 1], items[i] = items[i], items[i - 1]
+            new = [i - 1 for i in idx]
+        else:
+            if idx[-1] == len(items) - 1:
+                return "break"
+            for i in reversed(idx):
+                items[i + 1], items[i] = items[i], items[i + 1]
+            new = [i + 1 for i in idx]
+        self.push_undo(snap)
+        self.clear_sort()
+        self.after_edit(new)
+        return "break"
+
+    def move_selected_to(self, target):
+        idx = self.selected_indices()
+        if not idx or self.reorder_blocked():
+            return
+        chosen = set(idx)
+        sel = [self.items[i] for i in idx]
+        rest = [t for i, t in enumerate(self.items) if i not in chosen]
+        target = max(0, min(target, len(rest)))
+        self.push_undo()
+        self.items[:] = rest[:target] + sel + rest[target:]
+        self.clear_sort()
+        self.after_edit(list(range(target, target + len(sel))))
+
+    def ask_move_to(self):
+        if self.reorder_blocked():
+            return
+        idx = self.selected_indices()
+        if not idx:
+            messagebox.showinfo("Mover", "Selecione uma ou mais músicas primeiro.")
+            return
+        n = len(self.items)
+        pos = simpledialog.askinteger(
+            "Mover para posição",
+            f"Nova posição (1 a {n}) — as demais músicas se ajustam automaticamente:",
+            parent=self, minvalue=1, maxvalue=n, initialvalue=idx[0] + 1)
+        if pos:
+            self.move_selected_to(pos - 1)
+
+    def sort_by(self, col):
+        """Clique no cabeçalho: ordena (clicar de novo inverte). Reordena de verdade,
+        então os números novos acompanham; o botão ↶ desfaz."""
+        if not self.items:
+            return
+        if self.sort_col == col:
+            self.sort_asc = not self.sort_asc
+        else:
+            self.sort_col, self.sort_asc = col, True
+        keys = {
+            "song": lambda t: (t.song.lower(), t.artist.lower()),
+            "artist": lambda t: (t.artist.lower(), t.song.lower()),
+            "old": lambda t: (int(t.old_num) if t.old_num else 10 ** 12, t.title.lower()),
+            "dur": lambda t: self.quick_length(t.path),
+        }
+        self.push_undo()
+        self.items.sort(key=keys[col], reverse=not self.sort_asc)
+        self.update_headings()
+        self.after_edit([])
+
+    def clear_sort(self):
+        if self.sort_col:
+            self.sort_col = None
+            self.update_headings()
+
+    def update_headings(self):
+        lib = self.current_view == LIBRARY
+        names = {"new": "NOVO Nº" if lib else ("GRUPO" if self.current_view == DUPLICATES else "#"),
+                 "song": "TÍTULO", "artist": "ARTISTA",
+                 "dur": "TEMPO", "old": "Nº ATUAL" if lib else "Nº ARQUIVO"}
+        for col, text in names.items():
+            if self.sort_col == col:
+                text += " ▲" if self.sort_asc else " ▼"
+            self.tree.heading(col, text=text,
+                              anchor="w" if col in ("song", "artist") else "center",
+                              command="" if col == "new" else (lambda c=col: self.sort_by(c)))
+
+    def push_undo(self, snap=None):
+        self.order_undo.append(list(snap if snap is not None else self.items))
+        del self.order_undo[:-50]
+
+    def undo_order(self):
+        if not self.order_undo:
+            self.set_info("Nada para desfazer.")
+            return
+        self.items[:] = self.order_undo.pop()
+        self.clear_sort()
+        self.after_edit([])
+
+    # arrastar e soltar (uma linha por vez)
+    def on_press(self, e):
+        self.drag_row = self.tree.identify_row(e.y)
+        self.press_col = self.tree.identify_column(e.x)
+        self.drag_moved = False
+        self.drag_ok = not (e.state & 0x0005)  # sem Shift/Ctrl
+
+    def on_motion(self, e):
+        if self.drag_row and self.drag_ok and self.tree.identify_row(e.y) != self.drag_row:
+            self.drag_moved = True
+            self.tree.configure(cursor="hand2")
+
+    def on_release(self, e):
+        self.tree.configure(cursor="")
+        row = self.tree.identify_row(e.y)
+        if self.drag_row and self.drag_ok and self.drag_moved and row and row != self.drag_row:
+            dst = int(row)
+            self.tree.selection_set(self.drag_row)
+            self.move_selected_to(dst)
+        elif (self.drag_row and self.drag_ok and not self.drag_moved and row == self.drag_row
+              and self.press_col == "#1" and self.tree.identify_column(e.x) == "#1"):
+            self.row_play_clicked(int(row))
+        self.drag_row = None
+
+    # ----------------------------------------------------------- playlists
+    def save_playlist(self):
+        if self.current_view == FAVORITES:
+            self.favorites = [t.path for t in self.items]
+            self.fav_set = {norm(p) for p in self.favorites}
+            self.save_config()
+        elif self.current_view != LIBRARY and self.current_view in self.playlists:
+            self.playlists[self.current_view] = [t.path for t in self.items]
+            self.save_config()
+
+    def new_playlist(self, open_it=False):
+        name = simpledialog.askstring("Nova playlist", "Nome da playlist:", parent=self)
+        if not name or not name.strip():
+            return None
+        name = name.strip()
+        if name in self.playlists:
+            messagebox.showerror("Playlist", "Já existe uma playlist com esse nome.")
+            return None
+        self.playlists[name] = []
+        self.save_config()
+        if open_it:
+            self.show_view(name)
+        else:
+            self.refresh_side()
+        return name
+
+    def rename_playlist(self, name=None):
+        name = name or self.current_view
+        if name == LIBRARY:
+            messagebox.showinfo("Playlist", "Selecione uma playlist na barra lateral.")
+            return
+        new = simpledialog.askstring("Renomear", "Novo nome:", initialvalue=name, parent=self)
+        if not new or not new.strip() or new.strip() == name:
+            return
+        new = new.strip()
+        if new in self.playlists:
+            messagebox.showerror("Playlist", "Já existe uma playlist com esse nome.")
+            return
+        self.playlists = {(new if k == name else k): v for k, v in self.playlists.items()}
+        if self.current_view == name:
+            self.current_view = new
+            self.hdr_title = new
+            self.draw_header()
+        self.save_config()
+        self.refresh_side()
+
+    def delete_playlist(self, name=None):
+        name = name or self.current_view
+        if name == LIBRARY:
+            messagebox.showinfo("Playlist", "Selecione uma playlist na barra lateral.")
+            return
+        if messagebox.askyesno("Excluir", f"Excluir a playlist “{name}”? (os arquivos não são apagados)"):
+            del self.playlists[name]
+            self.save_config()
+            if self.current_view == name:
+                self.show_view(LIBRARY)
+            else:
+                self.refresh_side()
+
+    def add_to_playlist(self, name):
+        idx = self.selected_indices()
+        if not idx:
+            messagebox.showinfo("Playlist", "Selecione uma ou mais músicas primeiro.")
+            return
+        if name is None:
+            name = self.new_playlist()
+            if not name:
+                return
+        cur = self.playlists[name]
+        have = {norm(p) for p in cur}
+        added = 0
+        for i in idx:
+            p = self.items[i].path
+            if norm(p) not in have:
+                cur.append(p)
+                have.add(norm(p))
+                added += 1
+        self.save_config()
+        self.refresh_side()
+        self.set_info(f"{added} música(s) adicionada(s) à playlist “{name}”.")
+
+    def build_add_menu(self, parent):
+        menu = self.themed_menu(parent)
+        for n in self.playlists:
+            menu.add_command(label=n, command=lambda n=n: self.add_to_playlist(n))
+        if self.playlists:
+            menu.add_separator()
+        menu.add_command(label="＋ Nova playlist…", command=lambda: self.add_to_playlist(None))
+        return menu
+
+    def popup_add_menu(self):
+        menu = self.build_add_menu(self)
+        menu.tk_popup(self.add_btn.winfo_rootx(),
+                      self.add_btn.winfo_rooty() + self.add_btn.winfo_height())
+
+    def remove_from_playlist(self):
+        if self.current_view in (LIBRARY, DUPLICATES):
+            return
+        idx = set(self.selected_indices())
+        if not idx:
+            return
+        self.push_undo()
+        self.items[:] = [t for i, t in enumerate(self.items) if i not in idx]
+        self.after_edit([])
+
+    def add_files_to_playlist(self):
+        if self.current_view == LIBRARY:
+            return
+        files = filedialog.askopenfilenames(
+            title="Adicionar arquivos à playlist",
+            initialdir=self.folder or os.path.expanduser("~"),
+            filetypes=[("Áudio", "*.mp3 *.wav *.ogg *.flac"), ("Todos", "*.*")])
+        have = {norm(t.path) for t in self.items}
+        for f in files:
+            if norm(f) not in have:
+                self.items.append(Track(f))
+        if files:
+            self.after_edit([])
+
+    def on_right_click(self, e):
+        row = self.tree.identify_row(e.y)
+        if row and row not in self.tree.selection():
+            self.tree.selection_set(row)
+        menu = self.themed_menu(self)
+        menu.add_command(label="▶ Tocar", command=self.play_selected)
+        menu.add_command(label="⏭ Tocar a seguir", command=self.play_next)
+        menu.add_command(label="♥ Favoritar / desfavoritar", command=self.toggle_favorite)
+        menu.add_command(label="✎ Editar nome…", command=self.edit_name)
+        menu.add_command(label="Mover para posição…", command=self.ask_move_to)
+        menu.add_cascade(label="Adicionar à playlist", menu=self.build_add_menu(menu))
+        if self.current_view not in (LIBRARY, DUPLICATES):
+            menu.add_command(label="Remover da playlist", command=self.remove_from_playlist)
+        menu.tk_popup(e.x_root, e.y_root)
+
+    # -------------------------------------------------------------- player
+    # ---------------------------------------------- editar nome / fila / favoritas / duplicadas
+    def build_filename(self, t, artist, song):
+        """Nome do arquivo: mantém o número do início e troca artista/título."""
+        bad = set('<>:"/|?*') | {chr(92)}
+        clean = lambda x: "".join(ch for ch in x if ch not in bad).strip()
+        artist, song = clean(artist), clean(song)
+        if not song:
+            return ""
+        title = f"{artist} - {song}" if artist else song
+        prefix = f"{t.old_num} - " if t.old_num else ""
+        return f"{prefix}{title}{t.ext}"
+
+    def edit_name(self):
+        idx = self.selected_indices()
+        if len(idx) != 1:
+            messagebox.showinfo("Editar nome", "Selecione uma única música para editar.")
+            return
+        t = self.items[idx[0]]
+        c = self.c
+        win = tk.Toplevel(self)
+        win.title("Editar nome")
+        win.configure(bg=c["panel"])
+        win.transient(self)
+        win.resizable(False, False)
+
+        def label(text, fg=None, size=9, bold=False, **kw):
+            return tk.Label(win, text=text, bg=c["panel"], fg=fg or c["sub"], anchor="w",
+                            font=(self.ff, size, "bold" if bold else "normal"), **kw)
+
+        def entry(var):
+            return tk.Entry(win, textvariable=var, width=52, relief="flat", bd=0,
+                            font=(self.ff, 11), bg=c["pill"], fg=c["fg"], insertbackground=c["fg"],
+                            highlightthickness=1, highlightbackground=c["pill"],
+                            highlightcolor=c["accent"])
+
+        artist_var, song_var = tk.StringVar(value=t.artist), tk.StringVar(value=t.song)
+        label("ARTISTA", bold=True).pack(fill="x", padx=18, pady=(16, 2))
+        entry(artist_var).pack(padx=18, ipady=6)
+        label("TÍTULO", bold=True).pack(fill="x", padx=18, pady=(12, 2))
+        e2 = entry(song_var)
+        e2.pack(padx=18, ipady=6)
+        label("NOVO NOME DO ARQUIVO", bold=True).pack(fill="x", padx=18, pady=(14, 2))
+        preview = label("", fg=c["accent"], size=10, wraplength=430, justify="left")
+        preview.pack(fill="x", padx=18)
+        label("Antes: " + os.path.basename(t.path), wraplength=430,
+              justify="left").pack(fill="x", padx=18, pady=(4, 0))
+
+        def save():
+            name = self.build_filename(t, artist_var.get(), song_var.get())
+            if name and self.rename_track(t, name):
+                win.destroy()
+
+        btns = tk.Frame(win, bg=c["panel"])
+        btns.pack(fill="x", padx=18, pady=16)
+        save_btn = tk.Button(btns, text="Salvar", command=save, bg=c["accent"], fg="#000000",
+                             activebackground=c["accent_h"], relief="flat", bd=0, padx=18, pady=6,
+                             cursor="hand2", font=(self.ff, 10, "bold"))
+        save_btn.pack(side="right")
+        tk.Button(btns, text="Cancelar", command=win.destroy, bg=c["pill"], fg=c["fg"],
+                  activebackground=c["pill_h"], activeforeground=c["fg"], relief="flat", bd=0,
+                  padx=14, pady=6, cursor="hand2", font=(self.ff, 10)).pack(side="right", padx=8)
+
+        def update_preview(*_):
+            name = self.build_filename(t, artist_var.get(), song_var.get())
+            preview.config(text=name or "Digite o título da música")
+            save_btn.config(state="normal" if name else "disabled")
+
+        artist_var.trace_add("write", update_preview)
+        song_var.trace_add("write", update_preview)
+        update_preview()
+        win.bind("<Return>", lambda e: save())
+        win.bind("<Escape>", lambda e: win.destroy())
+        win.update_idletasks()
+        x = self.winfo_rootx() + (self.winfo_width() - win.winfo_width()) // 2
+        y = self.winfo_rooty() + (self.winfo_height() - win.winfo_height()) // 3
+        win.geometry(f"+{max(0, x)}+{max(0, y)}")
+        e2.focus_set()
+        e2.select_range(0, "end")
+        try:
+            win.grab_set()
+        except tk.TclError:
+            pass
+
+    def rename_track(self, t, new_name):
+        """Renomeia o arquivo no disco e atualiza playlists, favoritas, fila e listas."""
+        old = t.path
+        new = os.path.join(os.path.dirname(old), new_name)
+        if norm(new) == norm(old):
+            return True
+        if os.path.exists(new):
+            messagebox.showerror("Editar nome", "Já existe um arquivo com esse nome na pasta.")
+            return False
+        was_current = self.playing_path == norm(old)
+        st, pos = self.state, self.current_pos()
+
+        def reload_current(path):
+            try:
+                self.load_paused(path, pos)
+                if st == "playing":
+                    self.toggle_pause()
+            except Exception as e:
+                print("Não foi possível retomar a música:", e)
+
+        if was_current:  # no Windows, arquivo em uso não pode ser renomeado
+            self.stop()
+            try:
+                pygame.mixer.music.unload()
+            except Exception:
+                pass
+        try:
+            os.rename(old, new)
+        except Exception as e:
+            messagebox.showerror("Erro ao renomear", str(e))
+            if was_current:
+                reload_current(old)
+            return False
+        self.update_playlist_paths({norm(old): new})
+        for lst in (self.library, self.items):
+            for i, it in enumerate(lst):
+                if norm(it.path) == norm(old):
+                    lst[i] = Track(new)
+        if old in self.len_cache:
+            self.len_cache[new] = self.len_cache.pop(old)
+        if norm(old) in self.dup_map:
+            self.dup_map[norm(new)] = self.dup_map.pop(norm(old))
+        if self.dup_paths:
+            self.dup_paths = [new if norm(p) == norm(old) else p for p in self.dup_paths]
+        self.queue = [new if norm(p) == norm(old) else p for p in self.queue]
+        log = self.cfg.get("last_rename") or []
+        if any(norm(cur) == norm(old) for cur, _ in log):
+            self.cfg["last_rename"] = None  # o "Desfazer numeração" não vale mais
+        self.save_config()
+        if was_current:
+            reload_current(new)
+        self.refresh_tree()
+        return True
+
+    def play_next(self):
+        """Encaixa as músicas selecionadas logo depois da atual, sem mexer na playlist."""
+        idx = self.selected_indices()
+        if not idx:
+            messagebox.showinfo("Tocar a seguir", "Selecione uma ou mais músicas primeiro.")
+            return
+        paths = [self.items[i].path for i in idx]
+        if self.state == "stopped" or not (0 <= self.qi < len(self.queue)):
+            self.queue, self.qi, self.next_pending = paths, 0, 0
+            self.queue_view = self.current_view
+            self.err_count = 0
+            self.play_current()
+            return
+        at = self.qi + 1 + self.next_pending
+        self.queue[at:at] = paths
+        self.next_pending += len(paths)
+        self.set_info(f"{len(paths)} música(s) vão tocar logo depois da atual.")
+
+    def toggle_favorite(self):
+        idx = self.selected_indices()
+        if not idx:
+            messagebox.showinfo("Favoritas", "Selecione uma ou mais músicas primeiro.")
+            return
+        paths = [self.items[i].path for i in idx]
+        if all(norm(p) in self.fav_set for p in paths):
+            gone = {norm(p) for p in paths}
+            self.favorites = [p for p in self.favorites if norm(p) not in gone]
+        else:
+            for p in paths:
+                if norm(p) not in self.fav_set:
+                    self.favorites.append(p)
+                    self.fav_set.add(norm(p))
+        self.fav_set = {norm(p) for p in self.favorites}
+        self.save_config()
+        if self.current_view == FAVORITES:
+            self.items[:] = [t for t in self.items if norm(t.path) in self.fav_set]
+            self.refresh_tree([])
+        else:
+            self.mark_playing()
+            self.refresh_side()
+
+    def popup_dup_menu(self):
+        menu = self.themed_menu(self)
+        menu.add_command(label="Pelo nome", command=lambda: self.find_duplicates("name"))
+        menu.add_command(label="Pela duração (mesmo tempo, ±1 s)",
+                         command=lambda: self.find_duplicates("dur"))
+        menu.tk_popup(self.dup_btn.winfo_rootx(),
+                      self.dup_btn.winfo_rooty() + self.dup_btn.winfo_height())
+
+    def dup_key(self, t):
+        txt = unicodedata.normalize("NFKD", t.title.lower())
+        return "".join(ch for ch in txt if ch.isalnum())
+
+    def find_duplicates(self, mode):
+        """Procura repetidas em toda a biblioteca e mostra na lista 'Duplicadas'."""
+        tracks = list(self.library)
+        if not tracks:
+            messagebox.showinfo("Duplicadas", "Escolha uma pasta com músicas primeiro.")
+            return
+        groups = []
+        if mode == "name":
+            buckets = {}
+            for t in tracks:
+                buckets.setdefault(self.dup_key(t), []).append(t)
+            groups = [g for g in buckets.values() if len(g) > 1]
+        else:
+            if not MutagenFile:
+                messagebox.showinfo("Duplicadas", "Para comparar pela duração é preciso instalar "
+                                                  "o mutagen (pip install mutagen).")
+                return
+            self.config(cursor="watch")
+            self.update_idletasks()
+            timed = []
+            for t in tracks:
+                length = self.quick_length(t.path)
+                if length > 0:
+                    timed.append((length, t))
+            self.config(cursor="")
+            timed.sort(key=lambda x: x[0])
+            cur = []
+            for length, t in timed + [(None, None)]:
+                if cur and (length is None or length - cur[-1][0] > 1.0):
+                    if len(cur) > 1:
+                        groups.append([x[1] for x in cur])
+                    cur = []
+                if length is not None:
+                    cur.append((length, t))
+        if not groups:
+            messagebox.showinfo("Duplicadas", "Nenhuma música repetida encontrada.")
+            return
+        self.dup_paths, self.dup_map = [], {}
+        for n, g in enumerate(groups, 1):
+            for t in g:
+                self.dup_paths.append(t.path)
+                self.dup_map[norm(t.path)] = n
+        self.show_view(DUPLICATES)
+
+    def row_play_clicked(self, i):
+        """Clique no ▶/❚❚ que aparece ao passar o mouse na linha."""
+        now = time.monotonic()
+        if now - self.last_play_click < 0.4:  # ignora duplo clique no botão
+            return
+        self.last_play_click = now
+        if self.playing_path == norm(self.items[i].path) and self.state != "stopped":
+            self.toggle_pause()
+        else:
+            self.play_from_view(i)
+
+    def guarded(self, fn):
+        """Atalho que não atrapalha quando você está digitando em uma caixa de texto."""
+        def handler(_e=None):
+            try:
+                w = self.focus_get()
+            except Exception:
+                w = None
+            if isinstance(w, (tk.Entry, tk.Text, ttk.Entry)):
+                return None
+            fn()
+            return "break"
+        return handler
+
+    def grab_focus(self):
+        try:
+            self.focus_force()
+            self.tree.focus_set()
+        except Exception:
+            pass
+
+    def start_media_keys(self):
+        """Teclas de mídia (play/pause, próxima, anterior, parar). Funcionam até com a
+        janela em segundo plano. Somente no Windows."""
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            import threading
+            from ctypes import wintypes
+        except Exception:
+            return
+        actions = {1: ("play", 0xB3), 2: ("next", 0xB0), 3: ("prev", 0xB1), 4: ("stop", 0xB2)}
+
+        def loop():
+            user32 = ctypes.windll.user32
+            for hid, (_, vk) in actions.items():
+                user32.RegisterHotKey(None, hid, 0x4000, vk)  # 0x4000 = MOD_NOREPEAT
+            msg = wintypes.MSG()
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == 0x0312 and msg.wParam in actions:  # WM_HOTKEY
+                    self.media_q.put(actions[msg.wParam][0])
+
+        threading.Thread(target=loop, daemon=True).start()
+
+    def start_taskbar_buttons(self):
+        """Anterior / play-pause / próxima na miniatura da barra de tarefas (Windows)."""
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            self.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(self.winfo_id())
+            self.taskbar = TaskbarButtons(hwnd, self.media_q.put)
+            # garantia extra, caso a mensagem do Windows chegue antes do esperado
+            self.after(1500, lambda: self.media_q.put("tb_init"))
+        except Exception as e:
+            self.taskbar = None
+            print("Botões da barra de tarefas indisponíveis:", e)
+
+    def poll_media(self):
+        try:
+            while True:
+                cmd = self.media_q.get_nowait()
+                if cmd == "play":
+                    self.toggle_pause()
+                elif cmd == "next":
+                    self.next_track(auto=False)
+                elif cmd == "prev":
+                    self.prev_track()
+                elif cmd == "stop":
+                    self.stop()
+                elif cmd == "tb_init" and self.taskbar:
+                    self.taskbar.add_buttons(self.state == "playing")
+        except queue.Empty:
+            pass
+        except Exception as e:
+            print("Erro nas teclas de mídia:", e)
+        self.after(100, self.poll_media)
+
+    def toggle_mute(self):
+        if self.vol <= 0:
+            self.vol, self.muted = 50.0, False
+        else:
+            self.muted = not self.muted
+        pygame.mixer.music.set_volume(0 if self.muted else self.vol / 100)
+        self.update_volume_ui()
+
+    def update_volume_ui(self):
+        shown = 0 if self.muted else self.vol
+        self.vol_slider.set(shown / 100)
+        self.vol_btn.config(text="🔇" if shown <= 0 else ("🔉" if shown < 50 else "🔊"))
+        self.vol_lbl.config(text=f"{int(round(shown))}%")
+
+    def visible_indices(self):
+        q = self.filter_text
+        if not q:
+            return list(range(len(self.items)))
+        words = q.split()
+        out = []
+        for i, t in enumerate(self.items):
+            hay = f"{t.title} {t.old_num}".lower()
+            if all(w in hay for w in words):
+                out.append(i)
+        return out
+
+    def apply_filter(self, *_):
+        q = self.search_var.get().strip().lower()
+        if q == self.filter_text:
+            return
+        self.filter_text = q
+        self.refresh_tree()
+
+    def clear_search(self):
+        self.search_var.set("")
+        self.tree.focus_set()
+
+    def reorder_blocked(self):
+        if self.filter_text:
+            self.set_info("Limpe a busca para reordenar as músicas.")
+            return True
+        return False
+
+    def quick_length(self, path):
+        v = self.len_cache.get(path, 0)
+        if v > 0 or not MutagenFile or path in self.bad_len:
+            return v
+        try:
+            v = float(MutagenFile(path).info.length)
+        except Exception:
+            v = 0.0
+        if v > 0:
+            self.len_cache[path] = v
+        else:
+            self.bad_len.add(path)
+        return v
+
+    def dur_text(self, path):
+        v = self.len_cache.get(path, 0)
+        return fmt_time(v) if v > 0 else ""
+
+    def schedule_durations(self, indices):
+        """Preenche a coluna TEMPO aos poucos, sem travar a tela."""
+        self.dur_token += 1
+        self.after(20, self.fill_durations, self.dur_token, list(indices), 0)
+
+    def fill_durations(self, token, indices, pos):
+        if token != self.dur_token:
+            return
+        for i in indices[pos:pos + 25]:
+            if i < len(self.items) and self.tree.exists(str(i)):
+                v = self.quick_length(self.items[i].path)
+                if v > 0:
+                    self.tree.set(str(i), "dur", fmt_time(v))
+        if pos + 25 < len(indices):
+            self.after(5, self.fill_durations, token, indices, pos + 25)
+
+    def get_length(self, path):
+        if path in self.len_cache:
+            return self.len_cache[path]
+        length = 0.0
+        if MutagenFile:
+            try:
+                length = float(MutagenFile(path).info.length)
+            except Exception:
+                pass
+        if length <= 0:  # sem mutagen: descobre a duração decodificando o arquivo
+            try:
+                snd = pygame.mixer.Sound(path)
+                length = float(snd.get_length())
+                del snd
+            except Exception:
+                pass
+        self.len_cache[path] = length
+        return length
+
+    def on_double_click(self, e):
+        row = self.tree.identify_row(e.y)
+        if row and self.tree.identify_column(e.x) != "#1":
+            self.play_from_view(int(row))
+
+    def play_selected(self):
+        sel = self.selected_indices()
+        if sel:
+            self.play_from_view(sel[0])
+
+    def play_all(self):
+        """Play verde: na lista que está tocando, pausa/retoma; em outra lista, toca ela."""
+        if self.state != "stopped" and self.queue_view == self.current_view:
+            self.toggle_pause()
+            return
+        sel = self.selected_indices()
+        vis = self.visible_indices()
+        if vis:
+            self.play_from_view(sel[0] if sel else vis[0])
+
+    def play_from_view(self, index):
+        vis = self.visible_indices()
+        if not vis:
+            return
+        if index not in vis:
+            index = vis[0]
+        self.queue = [self.items[i].path for i in vis]
+        self.qi = vis.index(index)
+        self.queue_view = self.current_view
+        self.next_pending = 0
+        self.err_count = 0
+        self.play_current()
+
+    def play_current(self, start=0.0):
+        if not 0 <= self.qi < len(self.queue):
+            return
+        path = self.queue[self.qi]
+        try:
+            pygame.mixer.music.load(path)
+            self.length = self.get_length(path)
+            try:
+                pygame.mixer.music.play(start=start)
+            except pygame.error:
+                pygame.mixer.music.play()
+                start = 0.0
+            self.t0 = time.monotonic() - start
+        except Exception:
+            self.err_count += 1
+            if self.err_count > len(self.queue):
+                self.stop()
+                messagebox.showerror("Player", "Não foi possível tocar os arquivos desta lista.")
+                return
+            self.next_track(auto=True, skip=True)
+            return
+        self.err_count = 0
+        self.state = "playing"
+        self.playing_path = norm(path)
+        t = Track(path)
+        self.np_title.config(text=t.song)
+        self.np_artist.config(text=t.artist)
+        self.tot_lbl.config(text=fmt_time(self.length) if self.length else "--:--")
+        self.update_player_icons()
+        self.mark_playing()
+
+    def toggle_pause(self):
+        if self.state == "playing":
+            self.pause_pos = self.current_pos()
+            pygame.mixer.music.pause()
+            self.state = "paused"
+        elif self.state == "paused":
+            pygame.mixer.music.unpause()
+            self.t0 = time.monotonic() - self.pause_pos
+            self.state = "playing"
+        else:
+            sel = self.selected_indices()
+            vis = self.visible_indices()
+            if vis:
+                self.play_from_view(sel[0] if sel else vis[0])
+            return
+        self.update_player_icons()
+
+    def stop(self):
+        try:
+            pygame.mixer.music.stop()
+        except Exception:
+            pass
+        self.state = "stopped"
+        self.pause_pos = 0.0
+        self.playing_path = None
+        self.prog.set(0)
+        self.cur_lbl.config(text="0:00")
+        self.tot_lbl.config(text="0:00")
+        self.np_title.config(text="Nada tocando")
+        self.np_artist.config(text="")
+        self.update_player_icons()
+        self.mark_playing()
+
+    def next_track(self, auto=False, skip=False):
+        n = len(self.queue)
+        if n == 0:
+            return
+        if auto and not skip and self.repeat_mode == 2:
+            pass  # repete a mesma
+        elif self.next_pending > 0:  # "tocar a seguir" tem prioridade
+            self.next_pending -= 1
+            self.qi += 1
+        elif self.shuffle_on and n > 1:
+            new = self.qi
+            while new == self.qi:
+                new = random.randrange(n)
+            self.qi = new
+        else:
+            self.qi += 1
+            if self.qi >= n:
+                if self.repeat_mode == 1 or not auto:
+                    self.qi = 0
+                else:
+                    self.stop()
+                    return
+        self.play_current()
+
+    def prev_track(self):
+        if not self.queue:
+            return
+        if self.state != "stopped" and self.current_pos() > 3:
+            self.play_current()
+            return
+        self.next_pending = 0
+        self.qi = (self.qi - 1) % len(self.queue)
+        self.play_current()
+
+    def toggle_shuffle(self):
+        self.shuffle_on = not self.shuffle_on
+        self.update_player_icons()
+
+    def cycle_repeat(self):
+        self.repeat_mode = (self.repeat_mode + 1) % 3
+        self.update_player_icons()
+
+    def set_volume(self, v):
+        self.vol = max(0.0, min(100.0, v))
+        self.muted = False
+        pygame.mixer.music.set_volume(self.vol / 100)
+        self.update_volume_ui()
+
+    def current_pos(self):
+        """Posição atual em segundos, medida por um relógio próprio
+        (não depende do get_pos do pygame, que é pouco confiável)."""
+        if self.state == "playing":
+            pos = time.monotonic() - self.t0
+        elif self.state == "paused":
+            pos = self.pause_pos
+        else:
+            return 0.0
+        return min(pos, self.length) if self.length > 0 else max(0.0, pos)
+
+    def on_seek_release(self, frac):
+        if self.state == "stopped" or self.length <= 0:
+            return
+        sec = frac * self.length
+        was_paused = self.state == "paused"
+        try:
+            pygame.mixer.music.play(start=sec)
+            self.t0 = time.monotonic() - sec
+            if was_paused:
+                pygame.mixer.music.pause()
+                self.pause_pos = sec
+            self.cur_lbl.config(text=fmt_time(sec))
+        except pygame.error:
+            pass
+
+    def tick(self):
+        try:
+            self.tick_n += 1
+            if self.tick_n % 40 == 0 and self.state != "stopped":
+                self.save_config()  # salva a posição a cada ~10 s
+            if self.state == "playing":
+                pos = self.current_pos()
+                if not pygame.mixer.music.get_busy() and pos > 1.0:
+                    self.next_track(auto=True)
+                elif not self.prog.dragging:
+                    self.cur_lbl.config(text=fmt_time(pos))
+                    if self.length > 0:
+                        self.prog.set(pos / self.length)
+        except Exception as e:
+            print("Erro no player:", e)
+        finally:
+            self.after(250, self.tick)
+
+    def on_close(self):
+        self.save_config()  # antes de parar, para guardar música e tempo
+        if self.taskbar:
+            self.taskbar.release()
+        try:
+            self.stop()
+            pygame.mixer.quit()
+        except Exception:
+            pass
+        self.destroy()
+
+
+if __name__ == "__main__":
+    set_app_id()
+    App().mainloop()
