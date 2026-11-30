@@ -42,6 +42,22 @@ class _ConnectScreenState extends State<ConnectScreen> {
     await _connect(c);
   }
 
+  Future<void> _phoneOnly() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Usar só no celular?'),
+        content: const Text('O app funciona sem o PC: você adiciona as músicas do próprio celular e '
+            'cria as playlists aqui. Conectar a um PC depois (para backup) vem numa próxima versão.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Usar só no celular')),
+        ],
+      ),
+    );
+    if (ok == true) await repo.startPhoneOnly();
+  }
+
   Future<void> _manual() async {
     final url = TextEditingController(text: repo.serverUrl ?? 'http://100.');
     final token = TextEditingController();
@@ -113,6 +129,15 @@ class _ConnectScreenState extends State<ConnectScreen> {
               onPressed: _manual,
               child: const Text('Digitar endereço e senha'),
             ),
+            if (!widget.again) ...[
+              const SizedBox(height: 28),
+              const Text('Sem PC?', textAlign: TextAlign.center, style: TextStyle(color: C.sub)),
+              TextButton(
+                style: TextButton.styleFrom(foregroundColor: C.fg),
+                onPressed: _phoneOnly,
+                child: const Text('Usar só no celular', style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ],
           ],
           if (_error != null)
             Padding(

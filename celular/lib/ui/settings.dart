@@ -16,6 +16,7 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   int? _used;
   int? _count;
+  (int, int)? _own; // músicas do celular: (quantidade, bytes)
 
   static const _limits = [512, 1024, 2048, 4096, 8192, 16384, 32768];
 
@@ -35,10 +36,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _measure() async {
     final u = await repo.cache.usedBytes();
     final n = await repo.cache.countAudio();
+    final own = await repo.cache.ownUsage();
     if (!mounted) return;
     setState(() {
       _used = u;
       _count = n;
+      _own = own;
     });
   }
 
@@ -67,143 +70,56 @@ class _SettingsScreenState extends State<SettingsScreen> {
           return ListView(padding: const EdgeInsets.only(bottom: 32), children: [
             // ------------------------------------------------------- Conexão
             const _Header('Conexão com o PC'),
-            ListTile(
-              leading: Icon(repo.online ? Icons.cloud_done : Icons.cloud_off,
-                  color: repo.online ? C.accent : const Color(0xFFF5C542)),
-              title: Text(repo.online ? 'Conectado' : 'Sem conexão'),
-              subtitle: Text(
-                '${repo.serverUrl ?? '—'}\nÚltima atualização: ${_ago(repo.syncedAt)}'
-                '${!repo.online && repo.error != null ? '\n${repo.error}' : ''}',
-                style: const TextStyle(color: C.sub),
+            if (repo.phoneOnly)
+              const ListTile(
+                leading: Icon(Icons.phone_android, color: C.accent),
+                title: Text('Só no celular'),
+                subtitle: Text('O app funciona sem o PC. Conectar a um PC (para backup) vem numa próxima versão.',
+                    style: TextStyle(color: C.sub)),
+              )
+            else ...[
+              ListTile(
+                leading: Icon(repo.online ? Icons.cloud_done : Icons.cloud_off,
+                    color: repo.online ? C.accent : const Color(0xFFF5C542)),
+                title: Text(repo.online ? 'Conectado' : 'Sem conexão'),
+                subtitle: Text(
+                  '${repo.serverUrl ?? '—'}\nÚltima atualização: ${_ago(repo.syncedAt)}'
+                  '${!repo.online && repo.error != null ? '\n${repo.error}' : ''}',
+                  style: const TextStyle(color: C.sub),
+                ),
+                isThreeLine: true,
               ),
-              isThreeLine: true,
-            ),
-            _Action(
-              icon: Icons.refresh,
-              text: repo.loading ? 'Atualizando…' : 'Atualizar agora',
-              onTap: repo.loading ? null : () => repo.refresh(playing: player.current.value?.id),
-            ),
-            _Action(
-              icon: Icons.qr_code_scanner,
-              text: 'Ler o QR code de novo',
-              onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ConnectScreen(again: true))),
-            ),
-            _Action(
-              icon: Icons.link_off,
-              text: 'Desconectar deste PC',
-              onTap: () async {
-                final ok = await showDialog<bool>(
-                  context: context,
-                  builder: (c) => AlertDialog(
-                    title: const Text('Desconectar?'),
-                    content: const Text('O app esquece o endereço e a senha do PC. As músicas baixadas continuam no celular.'),
-                    actions: [
-                      TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
-                      TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Desconectar')),
-                    ],
-                  ),
-                );
-                if (ok == true) {
-                  await repo.disconnect();
-                  if (context.mounted) Navigator.of(context).popUntil((r) => r.isFirst);
-                }
-              },
-            ),
+              _Action(
+                icon: Icons.refresh,
+                text: repo.loading ? 'Atualizando…' : 'Atualizar agora',
+                onTap: repo.loading ? null : () => repo.refresh(playing: player.current.value?.id),
+              ),
+              _Action(
+                icon: Icons.qr_code_scanner,
+                text: 'Ler o QR code de novo',
+                onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ConnectScreen(again: true))),
+              ),
+              _Action(
+                icon: Icons.link_off,
+                text: 'Esquecer o PC e usar só no celular',
+                onTap: _forgetPc,
+              ),
+            ],
 
             // ---------------------------------------------- Músicas no celular
             const _Header('Músicas no celular'),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: Text(
-                'Músicas guardadas tocam sem o PC (sem internet ou com o PC desligado). '
-                'Sempre na qualidade original, sem conversão.',
-                style: TextStyle(color: C.sub, fontSize: 13),
-              ),
-            ),
-            RadioGroup<CacheMode>(
-              groupValue: cache.mode,
-              onChanged: (m) => _apply(mode: m),
-              child: const Column(children: [
-                RadioListTile<CacheMode>(
-                  value: CacheMode.auto,
-                  title: Text('Automático'),
-                  subtitle: Text('Guarda no celular o que você ouve, até o limite de espaço. Quando enche, '
-                      'sai o que foi ouvido há mais tempo.', style: TextStyle(color: C.sub)),
-                ),
-                RadioListTile<CacheMode>(
-                  value: CacheMode.playlists,
-                  title: Text('Só as playlists escolhidas'),
-                  subtitle: Text('Baixa as playlists marcadas abaixo e mantém atualizadas.',
-                      style: TextStyle(color: C.sub)),
-                ),
-                RadioListTile<CacheMode>(
-                  value: CacheMode.all,
-                  title: Text('Tudo'),
-                  subtitle: Text('Baixa todas as músicas da biblioteca e das playlists.',
-                      style: TextStyle(color: C.sub)),
-                ),
-              ]),
-            ),
-            if (cache.mode == CacheMode.auto) _limitSlider(cache),
-            if (cache.mode == CacheMode.playlists) ..._playlistChoices(cache),
-            SwitchListTile(
-              value: cache.wifiOnly,
-              onChanged: (v) => _apply(wifi: v),
-              title: const Text('Baixar só no Wi-Fi'),
-              subtitle: const Text('No 4G as músicas tocam direto do PC, mas não são guardadas no celular.',
-                  style: TextStyle(color: C.sub)),
-            ),
-            if (cache.downloading)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('Baixando ${cache.done + 1} de ${cache.total}…', style: const TextStyle(color: C.sub)),
-                  const SizedBox(height: 6),
-                  LinearProgressIndicator(value: cache.total > 0 ? cache.done / cache.total : null),
-                ]),
-              ),
-            if (!cache.downloading && cache.status != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                child: Text(cache.status!, style: const TextStyle(color: Color(0xFFF5C542))),
-              ),
-            if (!cache.downloading && cache.mode != CacheMode.auto)
-              _Action(
-                icon: Icons.download,
-                text: 'Baixar o que falta agora',
-                onTap: repo.online ? () => repo.syncCache(playing: player.current.value?.id) : null,
-              ),
             ListTile(
-              leading: const Icon(Icons.sd_storage_outlined),
-              title: const Text('Espaço usado'),
+              leading: const Icon(Icons.phone_android),
+              title: const Text('Suas músicas'),
               subtitle: Text(
-                _used == null ? 'Calculando…' : '${fmtBytes(_used!)} · ${plural(_count ?? 0, 'música', 'músicas')}',
+                _own == null
+                    ? 'Calculando…'
+                    : '${plural(_own!.$1, 'música', 'músicas')} · ${fmtBytes(_own!.$2)}\n'
+                        'Ficam sempre no celular (o cache nunca apaga).',
                 style: const TextStyle(color: C.sub),
               ),
             ),
-            _Action(
-              icon: Icons.delete_outline,
-              text: 'Apagar as músicas do celular',
-              onTap: () async {
-                final ok = await showDialog<bool>(
-                  context: context,
-                  builder: (c) => AlertDialog(
-                    title: const Text('Apagar as músicas do celular?'),
-                    content: const Text('As músicas, capas e letras guardadas serão apagadas do celular (no PC '
-                        'nada muda). Nos modos "playlists" e "Tudo", elas serão baixadas de novo.'),
-                    actions: [
-                      TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
-                      TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Apagar')),
-                    ],
-                  ),
-                );
-                if (ok == true) {
-                  await player.stop();
-                  await repo.cache.clearAll();
-                  await _measure();
-                }
-              },
-            ),
+            if (!repo.phoneOnly) ..._cacheOptions(cache),
 
             // ------------------------------------------------ Registro de erros
             const _Header('Registro de erros'),
@@ -234,13 +150,137 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const _Header('Sobre'),
             const ListTile(
               title: Text('Spotify 2 para celular'),
-              subtitle: Text('Versão 1: ouvir as músicas do PC. Playlists e favoritas são editadas no PC.',
+              subtitle: Text('Ouve as músicas do PC ou funciona só no celular.',
                   style: TextStyle(color: C.sub)),
             ),
           ]);
         },
       ),
     );
+  }
+
+  List<Widget> _cacheOptions(Cache cache) => [
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Text(
+            'Músicas guardadas tocam sem o PC (sem internet ou com o PC desligado). '
+            'Sempre na qualidade original, sem conversão.',
+            style: TextStyle(color: C.sub, fontSize: 13),
+          ),
+        ),
+        RadioGroup<CacheMode>(
+          groupValue: cache.mode,
+          onChanged: (m) => _apply(mode: m),
+          child: const Column(children: [
+            RadioListTile<CacheMode>(
+              value: CacheMode.auto,
+              title: Text('Automático'),
+              subtitle: Text('Guarda no celular o que você ouve, até o limite de espaço. Quando enche, '
+                  'sai o que foi ouvido há mais tempo.', style: TextStyle(color: C.sub)),
+            ),
+            RadioListTile<CacheMode>(
+              value: CacheMode.playlists,
+              title: Text('Só as playlists escolhidas'),
+              subtitle: Text('Baixa as playlists marcadas abaixo e mantém atualizadas.',
+                  style: TextStyle(color: C.sub)),
+            ),
+            RadioListTile<CacheMode>(
+              value: CacheMode.all,
+              title: Text('Tudo'),
+              subtitle: Text('Baixa todas as músicas da biblioteca e das playlists.',
+                  style: TextStyle(color: C.sub)),
+            ),
+          ]),
+        ),
+        if (cache.mode == CacheMode.auto) _limitSlider(cache),
+        if (cache.mode == CacheMode.playlists) ..._playlistChoices(cache),
+        SwitchListTile(
+          value: cache.wifiOnly,
+          onChanged: (v) => _apply(wifi: v),
+          title: const Text('Baixar só no Wi-Fi'),
+          subtitle: const Text('No 4G as músicas tocam direto do PC, mas não são guardadas no celular.',
+              style: TextStyle(color: C.sub)),
+        ),
+        if (cache.downloading)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Baixando ${cache.done + 1} de ${cache.total}…', style: const TextStyle(color: C.sub)),
+              const SizedBox(height: 6),
+              LinearProgressIndicator(value: cache.total > 0 ? cache.done / cache.total : null),
+            ]),
+          ),
+        if (!cache.downloading && cache.status != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: Text(cache.status!, style: const TextStyle(color: Color(0xFFF5C542))),
+          ),
+        if (!cache.downloading && cache.mode != CacheMode.auto)
+          _Action(
+            icon: Icons.download,
+            text: 'Baixar o que falta agora',
+            onTap: repo.online ? () => repo.syncCache(playing: player.current.value?.id) : null,
+          ),
+        ListTile(
+          leading: const Icon(Icons.sd_storage_outlined),
+          title: const Text('Espaço usado'),
+          subtitle: Text(
+            _used == null ? 'Calculando…' : '${fmtBytes(_used!)} · ${plural(_count ?? 0, 'música', 'músicas')}',
+            style: const TextStyle(color: C.sub),
+          ),
+        ),
+        _Action(
+          icon: Icons.delete_outline,
+          text: 'Apagar o cache (músicas do PC guardadas)',
+          onTap: () async {
+            final ok = await showDialog<bool>(
+              context: context,
+              builder: (c) => AlertDialog(
+                title: const Text('Apagar o cache?'),
+                content: const Text('As músicas do PC guardadas no celular serão apagadas (no PC nada muda). '
+                    'Nos modos "playlists" e "Tudo", elas serão baixadas de novo. Suas músicas continuam.'),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
+                  TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Apagar')),
+                ],
+              ),
+            );
+            if (ok == true) {
+              await player.stop();
+              await repo.cache.clearAll(keep: {
+                for (final t in repo.tracks.values)
+                  if (t.own || t.path != null) t.id
+              });
+              await _measure();
+            }
+          },
+        ),
+      ];
+
+  Future<void> _forgetPc() async {
+    final n = repo.notDownloaded;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Esquecer o PC?'),
+        content: Text('As músicas baixadas passam a ser do celular, com as playlists e as curtidas. '
+            '${n > 0 ? '${plural(n, 'música não está baixada e vai sair', 'músicas não estão baixadas e vão sair')} '
+                'da biblioteca e das playlists (para manter, escolha "Tudo" em Músicas no celular e espere baixar). ' : ''}'
+            'No PC nada muda.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Esquecer o PC')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await player.stop();
+    await repo.forgetPc();
+    // a fila volta com as músicas do celular (as que saíram ficam de fora)
+    final s = repo.phoneSession;
+    if (s != null && !s.isEmpty) await player.restore(s);
+    await _measure();
+    if (mounted) toast(context, 'Pronto: agora o app usa só o celular.');
   }
 
   Widget _limitSlider(Cache cache) {

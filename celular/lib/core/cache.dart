@@ -28,11 +28,14 @@ enum CacheMode {
 /// Arquivos (na pasta de dados do app):
 /// - `musicas/<id>.<ext>`: o áudio, igual ao arquivo do PC. Enquanto baixa: ".dl" (download) ou
 ///   ".part" (guardado enquanto toca, no modo automático). Só o nome final conta como baixado.
+/// - `minhas/<id>.<ext>`: músicas do celular (adicionadas nele ou que ficaram ao esquecer o PC).
+///   O cache nunca mexe nesta pasta.
 /// - `capas/<id>`: capa embutida no arquivo.
 /// - `letras/<id>.json`: letra (com traduções), como o servidor entrega.
 class Cache extends ChangeNotifier {
   final SharedPreferences prefs;
   final Directory audioDir;
+  final Directory ownDir;
   final Directory coverDir;
   final Directory lyricsDir;
 
@@ -52,7 +55,7 @@ class Cache extends ChangeNotifier {
   Timer? _saveTimer;
   final Map<String, Future<File?>> _coverJobs = {};
 
-  Cache._(this.prefs, this.audioDir, this.coverDir, this.lyricsDir, this.mode, this.limitMb,
+  Cache._(this.prefs, this.audioDir, this.ownDir, this.coverDir, this.lyricsDir, this.mode, this.limitMb,
       this.chosen, this.wifiOnly, this._lastPlayed);
 
   static Future<Cache> open(SharedPreferences prefs) async {
@@ -66,6 +69,7 @@ class Cache extends ChangeNotifier {
     return Cache._(
       prefs,
       await sub('musicas'),
+      await sub('minhas'),
       await sub('capas'),
       await sub('letras'),
       CacheMode.values.firstWhere((m) => m.name == prefs.getString('cache.modo'),
@@ -78,7 +82,15 @@ class Cache extends ChangeNotifier {
   }
 
   // ------------------------------------------------------------- arquivos
-  File audioFile(Track t) => File('${audioDir.path}/${t.id}.${t.ext}');
+  /// Arquivo de áudio da música no celular: na pasta vigiada ([Track.path]), em `minhas/`
+  /// (músicas do celular) ou no cache (`musicas/`, músicas do PC).
+  File audioFile(Track t) {
+    if (t.path != null) return File(t.path!);
+    return t.own ? ownFile(t) : cacheFile(t);
+  }
+
+  File cacheFile(Track t) => File('${audioDir.path}/${t.id}.${t.ext}');
+  File ownFile(Track t) => File('${ownDir.path}/${t.id}.${t.ext}');
   bool has(Track t) => audioFile(t).existsSync();
 
   /// Marca a música como ouvida agora (ordem de saída do modo automático).
@@ -92,6 +104,7 @@ class Cache extends ChangeNotifier {
   /// ID da música a partir do nome do arquivo ("abc123.mp3", "abc123.mp3.part" → "abc123").
   static String _idOf(FileSystemEntity f) => f.uri.pathSegments.last.split('.').first;
 
+  /// Espaço do cache (músicas do PC guardadas), capas e letras.
   Future<int> usedBytes() async {
     var total = 0;
     for (final d in [audioDir, coverDir, lyricsDir]) {
@@ -100,6 +113,18 @@ class Cache extends ChangeNotifier {
       }
     }
     return total;
+  }
+
+  /// (quantidade, bytes) das músicas do celular guardadas em `minhas/`.
+  Future<(int, int)> ownUsage() async {
+    var n = 0, total = 0;
+    await for (final f in ownDir.list()) {
+      if (f is File && !f.path.endsWith('.tmp')) {
+        n++;
+        total += await f.length();
+      }
+    }
+    return (n, total);
   }
 
   Future<int> countAudio() async {
@@ -142,15 +167,19 @@ class Cache extends ChangeNotifier {
     }
   }
 
-  Future<void> clearAll() async {
+  /// Apaga o cache (músicas do PC guardadas). Capas e letras das músicas do celular
+  /// ([keep]) ficam, porque sem o PC não dá para buscar de novo.
+  Future<void> clearAll({Set<String> keep = const {}}) async {
     cancel();
     for (final d in [audioDir, coverDir, lyricsDir]) {
       await for (final f in d.list()) {
+        if (d != audioDir && keep.contains(_idOf(f))) continue;
         try {
           await f.delete(recursive: true);
         } catch (_) {}
       }
     }
+    _lyrMem.clear();
     _lastPlayed.clear();
     await prefs.remove('cache.ouvidas');
     notifyListeners();

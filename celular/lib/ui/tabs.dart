@@ -516,7 +516,7 @@ class LibraryTab extends StatelessWidget {
                 _LibRow(
                   cover: ListCover(id: 'biblioteca', trackIds: repo.library, library: true, size: 64),
                   title: 'Todas as músicas',
-                  subtitle: 'Pasta do PC · ${plural(repo.library.length, 'música', 'músicas')}',
+                  subtitle: '${repo.phoneOnly ? 'No celular' : 'Pasta do PC'} · ${plural(repo.library.length, 'música', 'músicas')}',
                   ids: repo.library,
                   onTap: () => openLibrary(context),
                 ),

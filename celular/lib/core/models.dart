@@ -1,4 +1,4 @@
-// Dados vindos do servidor do PC (spotify2/servidor.py, API versão 1).
+// Dados vindos do servidor do PC (spotify2/servidor.py, API versão 1) e do próprio celular.
 
 class Track {
   final String id;
@@ -13,6 +13,18 @@ class Track {
   final bool lyrics;
   final List<String> translations;
 
+  /// Música do celular: o arquivo fica em `minhas/` (nunca apagada pelo cache) ou em [path].
+  /// As do PC (own = false) só ficam no celular como cache, em `musicas/`.
+  final bool own;
+
+  /// Caminho do arquivo numa pasta do celular (pasta vigiada). null: arquivo do app.
+  final String? path;
+
+  /// Impressão digital igual à do PC (tamanho + sha1 de 16 KB do meio), para reconhecer a
+  /// mesma música nos dois lados na sincronização.
+  final int? fpSize;
+  final String? fpHash;
+
   const Track({
     required this.id,
     required this.title,
@@ -25,7 +37,29 @@ class Track {
     this.missing = false,
     this.lyrics = false,
     this.translations = const [],
+    this.own = false,
+    this.path,
+    this.fpSize,
+    this.fpHash,
   });
+
+  Track copyWith({double? duration, bool? own, bool? lyrics, List<String>? translations}) => Track(
+        id: id,
+        title: title,
+        artist: artist,
+        number: number,
+        ext: ext,
+        size: size,
+        duration: duration ?? this.duration,
+        cover: cover,
+        missing: missing,
+        lyrics: lyrics ?? this.lyrics,
+        translations: translations ?? this.translations,
+        own: own ?? this.own,
+        path: path,
+        fpSize: fpSize,
+        fpHash: fpHash,
+      );
 
   factory Track.fromJson(Map<String, dynamic> j) => Track(
         id: j['id'] as String,
@@ -39,6 +73,10 @@ class Track {
         missing: j['missing'] == true,
         lyrics: j['lyrics'] == true,
         translations: [for (final t in (j['translations'] as List? ?? const [])) t.toString()],
+        own: j['own'] == true,
+        path: j['path'] as String?,
+        fpSize: (j['fp_size'] as num?)?.toInt(),
+        fpHash: j['fp_hash'] as String?,
       );
 
   Map<String, dynamic> toJson() => {
@@ -53,6 +91,10 @@ class Track {
         'missing': missing,
         'lyrics': lyrics,
         'translations': translations,
+        if (own) 'own': true,
+        if (path != null) 'path': path,
+        if (fpSize != null) 'fp_size': fpSize,
+        if (fpHash != null) 'fp_hash': fpHash,
       };
 
   /// "Título" ou o nome do arquivo quando não há título.
@@ -69,6 +111,9 @@ class Playlist {
   const Playlist({required this.id, required this.name, required this.kind, required this.tracks});
 
   bool get isFavorites => kind == 'favorites';
+
+  Playlist copyWith({String? name, List<String>? tracks}) =>
+      Playlist(id: id, name: name ?? this.name, kind: kind, tracks: tracks ?? this.tracks);
   String get label => isFavorites ? 'Músicas curtidas' : name;
 
   factory Playlist.fromJson(Map<String, dynamic> j) => Playlist(

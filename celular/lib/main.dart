@@ -60,7 +60,7 @@ class SpotifyApp extends StatelessWidget {
       theme: buildTheme(),
       home: ListenableBuilder(
         listenable: repo,
-        builder: (context, _) => repo.connected ? const Shell() : const ConnectScreen(),
+        builder: (context, _) => repo.ready ? const Shell() : const ConnectScreen(),
       ),
     );
   }
