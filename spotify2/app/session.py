@@ -74,7 +74,11 @@ class SessionMixin:
             print("Erro ao salvar config:", e)
         try:
             self.db.save_folder(self.folder)
-            self.db.save_lists(self.playlists, self.favorites)
+            old_ids = dict(self.db.list_ids)
+            if self.db.save_lists(self.playlists, self.favorites):
+                # o celular tinha mudado as playlists: o banco juntou as duas versões, e a
+                # memória do app passa a ser o resultado
+                self.reload_lists(old_ids)
             self.db.save_session(self.session_data())
         except Exception as e:
             print("Erro ao salvar no banco:", e)

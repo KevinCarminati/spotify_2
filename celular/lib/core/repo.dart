@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -63,7 +64,7 @@ class Repo extends ChangeNotifier {
     final repo = Repo._(prefs, cache, File('${dir.path}/biblioteca.json'), local,
         prefs.getString('modo') == 'celular');
     final url = prefs.getString('pc.url');
-    final token = prefs.getString('pc.token');
+    final token = await repo._readToken();
     if (!repo.phoneOnly && url != null && token != null) repo.api = Api(url, token);
     if (!repo.phoneOnly) await repo._loadSnapshot();
     repo._rebuild();
@@ -71,6 +72,26 @@ class Repo extends ChangeNotifier {
   }
 
   bool get connected => api != null;
+
+  /// Senha de acesso ao PC: no cofre de chaves do Android (criptografada), não nas
+  /// preferências. A de versões antigas (nas preferências, em texto) é movida para lá.
+  static const _secrets = FlutterSecureStorage();
+  static const _tokenKey = 'pc.token';
+
+  Future<String?> _readToken() async {
+    final old = prefs.getString(_tokenKey);
+    if (old != null) {
+      await _secrets.write(key: _tokenKey, value: old);
+      await prefs.remove(_tokenKey);
+      return old;
+    }
+    try {
+      return await _secrets.read(key: _tokenKey);
+    } catch (e) {
+      Log.write('não foi possível ler a senha guardada', e);
+      return null; // pede o QR code de novo
+    }
+  }
 
   /// Já dá para usar o app (conectado a um PC ou no modo só celular).
   bool get ready => connected || phoneOnly;
@@ -129,6 +150,9 @@ class Repo extends ChangeNotifier {
   // -------------------------------------------------------------- conexão
   /// Testa a conexão e guarda endereço + senha. Devolve a mensagem de erro, ou null.
   Future<String?> connect(Connection c) async {
+    if (!await Api.isTailscaleAddress(c.url)) {
+      return 'Esse endereço não é do Tailscale (100.x.x.x). Use o QR code das Configurações do PC.';
+    }
     final test = Api(c.url, c.token);
     try {
       final info = await test.getJson('/api/info');
@@ -140,7 +164,7 @@ class Repo extends ChangeNotifier {
     api?.close();
     api = test;
     await prefs.setString('pc.url', test.base);
-    await prefs.setString('pc.token', c.token);
+    await _secrets.write(key: _tokenKey, value: c.token);
     if (phoneOnly) await _leavePhoneOnly();
     await refresh();
     return null;
@@ -229,7 +253,7 @@ class Repo extends ChangeNotifier {
     phoneOnly = true;
     await prefs.setString('modo', 'celular');
     await prefs.remove('pc.url');
-    await prefs.remove('pc.token');
+    await _secrets.delete(key: _tokenKey);
     try {
       if (await _snapshot.exists()) await _snapshot.delete();
     } catch (_) {}

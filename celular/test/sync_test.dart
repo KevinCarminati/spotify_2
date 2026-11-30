@@ -4,6 +4,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
@@ -67,6 +68,17 @@ void main() {
         '[ar:ANA]\n[ti:Cancao]\n[al:Disco]\n[length:03:01]\n[re:Spotify 2 - LRCLIB]\n\n[00:01.00]a\n');
   });
 
+  test('só conecta a endereços do Tailscale', () async {
+    expect(await Api.isTailscaleAddress('100.74.160.72:8765'), isTrue);
+    expect(await Api.isTailscaleAddress('http://100.127.0.1:8765'), isTrue);
+    expect(await Api.isTailscaleAddress('http://127.0.0.1:8797'), isTrue);
+    expect(await Api.isTailscaleAddress('http://100.128.0.1:8765'), isFalse);
+    expect(await Api.isTailscaleAddress('http://192.168.0.10:8765'), isFalse);
+    expect(await Api.isTailscaleAddress('http://8.8.8.8'), isFalse);
+    expect(await Api.isTailscaleAddress('http://exemplo.invalid'), isFalse);
+    expect(await Api.isTailscaleAddress(''), isFalse);
+  });
+
   group('com o servidor do PC', () {
     late Map<String, dynamic> pc;
     late Process server;
@@ -101,6 +113,7 @@ void main() {
     });
 
     test('só celular → conectar: músicas, playlists, curtidas e letra vão para o PC', () async {
+      FlutterSecureStorage.setMockInitialValues({});
       SharedPreferences.setMockInitialValues({'sync.wifi': false});
       final repo = await Repo.open();
       await repo.startPhoneOnly();
@@ -163,7 +176,12 @@ void main() {
       expect(pls2['Minha']['tracks'], [fresh]);
 
       // reabrir o app: nada para enviar, tudo igual
+      // a senha fica no cofre, não nas preferências
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('pc.token'), isNull);
+      expect(await const FlutterSecureStorage().read(key: 'pc.token'), pc['token']);
       final again = await Repo.open();
+      expect(again.connected, isTrue);
       expect(again.hasPending, isFalse);
       expect(again.playlist(pl)!.tracks, [fresh]);
       expect(again.tracks[fresh]!.own, isTrue);

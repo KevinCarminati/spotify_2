@@ -63,8 +63,38 @@ log = logging.getLogger("spotify2.servidor")
 
 
 # ------------------------------------------------------------ configuração
+DPAPI_ENTROPY = b"Spotify2-servidor-senha"
+
+
+def _dpapi(data, protect):
+    """Criptografa/descriptografa com a proteção de dados do Windows (DPAPI): só o mesmo
+    usuário, no mesmo PC, consegue abrir. Erro -> OSError."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    def blob(b):
+        buf = ctypes.create_string_buffer(b, len(b))
+        return Blob(len(b), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), buf
+
+    crypt32, k32 = ctypes.windll.crypt32, ctypes.windll.kernel32
+    (inp, _b1), (ent, _b2), out = blob(data), blob(DPAPI_ENTROPY), Blob()
+    fn = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
+    if not fn(ctypes.byref(inp), None, ctypes.byref(ent), None, None, 0x1, ctypes.byref(out)):
+        raise OSError("DPAPI falhou")
+    try:
+        return ctypes.string_at(out.pbData, out.cbData)
+    finally:
+        k32.LocalFree(out.pbData)
+
+
 def load_conf():
-    """Porta e senha de acesso. Cria a senha na primeira vez."""
+    """Porta e senha de acesso. Cria a senha na primeira vez. No Windows, a senha fica
+    criptografada no arquivo ("token_dpapi"); a versão antiga, em texto ("token"), é
+    convertida na primeira leitura."""
+    import base64
     try:
         with open(CONF_FILE, encoding="utf-8") as f:
             conf = json.load(f)
@@ -73,6 +103,14 @@ def load_conf():
     except (OSError, ValueError):
         conf = {}
     changed = False
+    enc = conf.pop("token_dpapi", None)
+    if isinstance(enc, str):
+        try:
+            conf["token"] = _dpapi(base64.b64decode(enc), False).decode("utf-8")
+        except (OSError, ValueError):
+            conf.pop("token", None)  # outro usuário/PC: gera uma senha nova
+    elif isinstance(conf.get("token"), str) and os.name == "nt":
+        changed = True  # senha antiga em texto: regrava criptografada
     if not isinstance(conf.get("token"), str) or len(conf["token"]) < 20:
         conf["token"] = secrets.token_urlsafe(24)
         changed = True
@@ -85,8 +123,12 @@ def load_conf():
 
 
 def save_conf(conf):
+    import base64
     os.makedirs(CONFIG_DIR, exist_ok=True)
-    atomic_write(CONF_FILE, json.dumps(conf, indent=2))
+    out = dict(conf)
+    if os.name == "nt" and isinstance(out.get("token"), str):
+        out["token_dpapi"] = base64.b64encode(_dpapi(out.pop("token").encode("utf-8"), True)).decode("ascii")
+    atomic_write(CONF_FILE, json.dumps(out, indent=2))
 
 
 def new_token():
@@ -442,6 +484,7 @@ def create_app(token, db_path=DB_FILE):
         public = request.url.path in ("/login", "/favicon.ico")
         if not public and not authed(request):
             if request.url.path.startswith("/api/"):
+                await asyncio.sleep(1.0)  # atrasa tentativas repetidas, como no login
                 return JSONResponse({"erro": "senha de acesso inválida"}, status_code=401)
             return RedirectResponse("/login", status_code=303)
         resp = await call_next(request)

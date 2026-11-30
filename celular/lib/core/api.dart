@@ -46,6 +46,28 @@ class Api {
 
   Map<String, String> get headers => {'Authorization': 'Bearer $token'};
 
+  /// O app só conversa (em http://) com o PC pela rede do Tailscale: o endereço precisa ser
+  /// 100.64.0.0/10 (ou um nome que só leve a endereços assim, como os do MagicDNS). O
+  /// próprio celular (127.x) também vale. Assim, a senha nunca vai para outro lugar.
+  static Future<bool> isTailscaleAddress(String url) async {
+    final host = Uri.tryParse(Connection.normalizeUrl(url))?.host ?? '';
+    if (host.isEmpty) return false;
+    bool ok(InternetAddress a) {
+      if (a.type != InternetAddressType.IPv4) return false;
+      final b = a.rawAddress;
+      return (b[0] == 100 && b[1] >= 64 && b[1] <= 127) || b[0] == 127;
+    }
+
+    final literal = InternetAddress.tryParse(host);
+    if (literal != null) return ok(literal);
+    try {
+      final found = await InternetAddress.lookup(host).timeout(const Duration(seconds: 5));
+      return found.isNotEmpty && found.every(ok);
+    } catch (_) {
+      return false;
+    }
+  }
+
   Uri uri(String path) => Uri.parse('$base$path');
   Uri audioUri(String id) => uri('/api/tracks/${Uri.encodeComponent(id)}/audio');
   Uri coverUri(String id) => uri('/api/tracks/${Uri.encodeComponent(id)}/cover');

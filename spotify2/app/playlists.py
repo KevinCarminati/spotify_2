@@ -27,8 +27,9 @@ class PlaylistsMixin:
             print("Erro ao conferir o banco:", e)
         self.after(self.WATCH_MS, self.watch_db)
 
-    def reload_lists(self):
-        old_ids = dict(self.db.list_ids)  # nome -> ID, antes de recarregar
+    def reload_lists(self, old_ids=None):
+        if old_ids is None:
+            old_ids = dict(self.db.list_ids)  # nome -> ID, antes de recarregar
         self.playlists, self.favorites = self.db.load_lists()
         self.fav_set = {norm(p) for p in self.favorites}
         names = {pid: n for n, pid in self.db.list_ids.items()}

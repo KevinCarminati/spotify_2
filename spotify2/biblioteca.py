@@ -202,7 +202,13 @@ class Biblioteca:
                     self._merge(other[0], tid, rev)
                 self.con.execute("UPDATE tracks SET path = ?, pkey = ?, missing = 0, rev = ? "
                                  "WHERE id = ?", (os.path.normpath(new), key, rev, tid))
-        self._saved_lists = None  # os caminhos mudaram: a próxima gravação compara de novo
+        # as listas guardam IDs (não mudam); a cópia do que foi gravado passa a usar os
+        # caminhos novos, para continuar servindo de base na junção (save_lists)
+        if self._saved_lists:
+            m = {k: norm(v) for k, v in mapping.items()}
+            names, fav = self._saved_lists
+            self._saved_lists = ([(n, tuple(m.get(k, k) for k in ks)) for n, ks in names],
+                                 tuple(m.get(k, k) for k in fav))
 
     def _merge(self, gone, keep, rev):
         """Troca o ID `gone` por `keep` nas playlists e apaga `gone`."""
@@ -311,11 +317,23 @@ class Biblioteca:
             self._saved_lists = ([(new if n == old else n, ps) for n, ps in names], fav)
 
     def save_lists(self, playlists, favorites):
-        """Grava as playlists e as favoritas. Só mexe nas que mudaram."""
+        """Grava as playlists e as favoritas. Só mexe nas que mudaram.
+
+        O banco fica travado durante a gravação (o servidor do celular espera). Se o
+        celular mudou as playlists desde a última leitura, as duas versões são juntadas
+        (_join_outside) em vez de o app sobrescrever. Devolve True nesse caso: aí o app
+        precisa recarregar as listas (o resultado não é mais o que ele tem na memória)."""
         snap = self._snapshot(playlists, favorites)
         if snap == self._saved_lists:
-            return
-        with self.con:
+            return False
+        if self.con.in_transaction:
+            self.con.commit()
+        self.con.execute("BEGIN IMMEDIATE")  # ninguém mais grava até o fim
+        joined = False
+        with self.con:  # grava tudo no fim (ou desfaz, se der erro)
+            if self._saved_lists is not None and self.get_meta(LISTS_KEY) != self._lists_seen:
+                playlists, favorites = self._join_outside(playlists, favorites)
+                joined = True
             rev = self._bump()
             rows = {r["name"]: r for r in self.con.execute(
                 "SELECT id, name, pos FROM playlists WHERE kind = 'playlist'")}
@@ -346,7 +364,56 @@ class Biblioteca:
             self._lists_written(rev)
             self.list_ids = {r["name"]: r["id"] for r in self.con.execute(
                 "SELECT id, name FROM playlists WHERE kind = 'playlist'")}
-        self._saved_lists = snap
+        self._saved_lists = self._snapshot(playlists, favorites) if joined else snap
+        return joined
+
+    @staticmethod
+    def _join3(base, mine, theirs):
+        """Junta uma lista mudada nos dois lados (chaves de música). O que um lado tirou sai,
+        o que um lado pôs entra (sem repetir). Se só um lado mudou, vale ele inteiro (com a
+        ordem nova); se os dois mudaram, fica a ordem de `theirs` com as adições de `mine` no fim."""
+        if mine == base:
+            return list(theirs)
+        if theirs == base:
+            return list(mine)
+        gone = set(base) - set(mine)
+        out = [k for k in theirs if k not in gone]
+        have, b = set(out), set(base)
+        out += [k for k in mine if k not in b and k not in have and not have.add(k)]
+        return out
+
+    def _join_outside(self, playlists, favorites):
+        """O celular mudou as playlists depois da última leitura do app: junta
+        base (o que o app leu/gravou por último) + memória do app + banco atual."""
+        base_lists, base_fav = self._saved_lists
+        base = dict(base_lists)
+        path_of = {r[0]: r[1] for r in self.con.execute("SELECT pkey, path FROM tracks")}
+        mine_paths = {norm(p): p for ps in [*playlists.values(), favorites] for p in ps}
+        to_path = lambda keys: [mine_paths.get(k) or path_of[k] for k in keys]
+        theirs = []  # [(id, nome, chaves)] na ordem do banco
+        for pl in self.con.execute("SELECT id, name FROM playlists WHERE kind = 'playlist' ORDER BY pos, name"):
+            keys = [r[0] for r in self.con.execute(
+                "SELECT t.pkey FROM items i JOIN tracks t ON t.id = i.track_id "
+                "WHERE i.playlist_id = ? ORDER BY i.pos", (pl["id"],))]
+            theirs.append((pl["id"], pl["name"], keys))
+        theirs_fav = [r[0] for r in self.con.execute(
+            "SELECT t.pkey FROM items i JOIN tracks t ON t.id = i.track_id "
+            "WHERE i.playlist_id = ? ORDER BY i.pos", (FAVORITES_ID,))]
+        base_name = {pid: n for n, pid in self.list_ids.items()}  # ID -> nome na base
+        out = {}
+        for pid, name, keys in theirs:
+            bname = base_name.get(pid)
+            if bname is None or bname not in base:  # criada no celular
+                out[name] = to_path(keys)
+            elif bname in playlists:  # nos dois lados: junta
+                mine = [norm(p) for p in playlists[bname]]
+                out[name] = to_path(self._join3(list(base[bname]), mine, keys))
+            # senão: apagada no app do PC -> continua apagada
+        for name, paths in playlists.items():  # criadas no app do PC
+            if name not in base and name not in out:
+                out[name] = paths
+        fav = to_path(self._join3(list(base_fav), [norm(p) for p in favorites], theirs_fav))
+        return out, fav
 
     def _lists_written(self, rev):
         """Esta conexão mudou as playlists (dentro da transação)."""

@@ -3,6 +3,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
@@ -65,6 +66,7 @@ void main() {
   });
 
   test('só celular: começa com as curtidas e guarda as mudanças', () async {
+    FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({});
     final repo = await Repo.open();
     expect(repo.ready, isFalse);
@@ -85,6 +87,7 @@ void main() {
   });
 
   test('com o PC: mudanças ficam guardadas e aplicadas por cima do PC', () async {
+    FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({'pc.url': 'http://100.1.2.3:8765', 'pc.token': 'x' * 30});
     await File('${dir.path}/biblioteca.json').writeAsString(jsonEncode({
       'tracks': [trackJson('a', 'Um'), trackJson('b', 'Dois')],
@@ -97,6 +100,9 @@ void main() {
     }));
     final repo = await Repo.open();
     expect(repo.connected, isTrue);
+    // senha de versão antiga (nas preferências) foi para o cofre
+    expect(repo.prefs.getString('pc.token'), isNull);
+    expect(await const FlutterSecureStorage().read(key: 'pc.token'), 'x' * 30);
     await repo.addToPlaylist('p', ['b']);
     await repo.toggleFavorite('a');
     expect(repo.playlist('p')!.tracks, ['a', 'b']);
@@ -108,6 +114,7 @@ void main() {
   });
 
   test('esquecer o PC: baixadas viram do celular, as outras saem', () async {
+    FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({'pc.url': 'http://100.1.2.3:8765', 'pc.token': 'x' * 30});
     await File('${dir.path}/biblioteca.json').writeAsString(jsonEncode({
       'tracks': [trackJson('a', 'Um'), trackJson('b', 'Dois'), trackJson('c', 'Três')],

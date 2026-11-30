@@ -5,6 +5,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
@@ -30,6 +31,7 @@ void main() {
     dir = await Directory(testRoot).createTemp('imp_');
     PathProviderPlatform.instance = FakePaths('${dir.path}/app');
     await Directory('${dir.path}/app').create();
+    FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({'modo': 'celular'});
   });
 
