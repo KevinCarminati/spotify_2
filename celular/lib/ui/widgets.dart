@@ -252,6 +252,9 @@ class TrackTile extends StatelessWidget {
   }
 }
 
+/// Faixa fechada pelo X: fica escondida até o app ser aberto de novo (só na memória).
+final ValueNotifier<bool> offlineBannerClosed = ValueNotifier(false);
+
 /// Faixa avisando que o app está sem conexão com o PC.
 class OfflineBanner extends StatelessWidget {
   const OfflineBanner({super.key});
@@ -259,9 +262,11 @@ class OfflineBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: repo,
+      listenable: Listenable.merge([repo, offlineBannerClosed]),
       builder: (context, _) {
-        if (repo.online || !repo.connected) return const SizedBox.shrink();
+        if (repo.online || !repo.connected || offlineBannerClosed.value) {
+          return const SizedBox.shrink();
+        }
         return Material(
           color: const Color(0xFF3A2A12),
           child: InkWell(
@@ -279,6 +284,15 @@ class OfflineBanner extends StatelessWidget {
                   const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                 else
                   const Text('Tentar', style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFFF5C542))),
+                const SizedBox(width: 4),
+                IconButton(
+                  icon: const Icon(Icons.close, size: 18, color: Color(0xFFF5E3B0)),
+                  tooltip: 'Fechar o aviso',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                  onPressed: () => offlineBannerClosed.value = true,
+                ),
               ]),
             ),
           ),
