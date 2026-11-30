@@ -381,6 +381,13 @@ class Repo extends ChangeNotifier {
           } finally {
             await sink.close();
           }
+          if (!await looksLikeAudio(tmp, ext)) {
+            await tmp.delete();
+            res.failed++;
+            Log.write('não é música (assinatura do arquivo): $name');
+            importing.step();
+            continue;
+          }
           final (size, hash) = await fingerprint(tmp);
           if (_sameFile(size, hash) != null) {
             await tmp.delete();
@@ -470,6 +477,9 @@ class Repo extends ChangeNotifier {
             res.moved++;
           } else if (_sameFile(size, hash) != null) {
             res.repeated++;
+          } else if (!await looksLikeAudio(f, extOf(f.path))) {
+            res.failed++;
+            Log.write('não é música (assinatura do arquivo): ${f.path}');
           } else {
             final t = await makeTrack(f, f.uri.pathSegments.last, path: f.path);
             local.tracks[t.id] = t;
@@ -568,7 +578,7 @@ class Repo extends ChangeNotifier {
   /// Músicas do celular que o PC ainda não tem (e que ainda estão no celular).
   List<Track> get toUpload => [
         for (final t in local.tracks.values)
-          if (!local.uploaded.contains(t.id) && cache.has(t)) t
+          if (!local.uploaded.contains(t.id) && !local.refused.contains(t.id) && cache.has(t)) t
       ];
   int get pendingChanges => local.changes.length;
   int get pendingLyrics => local.pendingLyrics.length;
@@ -678,8 +688,12 @@ class Repo extends ChangeNotifier {
           Log.write('enviada ao PC: ${t.id}');
         } on ApiError catch (e) {
           Log.write('falha ao enviar ${t.id}', e);
-          if (e.auth || e.status == 409 || e.status == null) {
-            syncNote = e.message; // senha, pasta não escolhida no PC ou sem conexão: para
+          if (e.status == 415) {
+            local.refused.add(t.id); // o PC não aceitou o arquivo: não tenta de novo
+            await local.save();
+          } else if (e.auth || e.status == 409 || e.status == 507 || e.status == null) {
+            // senha, pasta não escolhida no PC, PC sem espaço ou sem conexão: para
+            syncNote = e.message;
             break;
           }
         }

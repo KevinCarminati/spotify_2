@@ -55,6 +55,9 @@ DEFAULT_PORT = 8765
 API_VERSION = 2  # 2: sincronização (músicas, letras e playlists vindas do celular)
 MAX_UPLOAD = 1024 ** 3
 MAX_JSON = 2 * 1024 * 1024
+# recusa músicas do celular se o disco ficar com menos que isso (a variável é só para testes)
+MIN_FREE = int(os.environ.get("SPOTIFY2_MIN_FREE") or 5 * 1024 ** 3)
+LOW_SPACE = "O PC está com pouco espaço (menos de 5 GB livres). Libere espaço para receber as músicas do celular."
 COOKIE = "s2_token"
 TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
 MEDIA_TYPES = {".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".flac": "audio/flac"}
@@ -175,6 +178,41 @@ def safe_filename(name, ext):
     if not stem or stem.lower() in RESERVED or stem.startswith(".tmp_"):
         stem = "Música do celular"
     return stem + ext
+
+
+def free_space(folder):
+    try:
+        return shutil.disk_usage(folder).free
+    except OSError:
+        return 0
+
+
+def looks_like_audio(path, ext):
+    """O arquivo é mesmo áudio do formato da extensão? Confere a assinatura do começo do
+    arquivo e se o mutagen consegue ler a duração."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(12)
+    except OSError:
+        return False
+    if ext == ".mp3":
+        sig = head[:3] == b"ID3" or (len(head) > 1 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0)
+    elif ext == ".wav":
+        sig = head[:4] == b"RIFF" and head[8:12] == b"WAVE"
+    elif ext == ".ogg":
+        sig = head[:4] == b"OggS"
+    elif ext == ".flac":
+        sig = head[:4] == b"fLaC" or head[:3] == b"ID3"
+    else:
+        sig = False
+    if not sig:
+        return False
+    try:
+        from mutagen import File as MutagenFile
+        audio = MutagenFile(path)
+        return audio is not None and audio.info.length > 0
+    except Exception:
+        return False
 
 
 def free_path(folder, filename):
@@ -656,6 +694,8 @@ def create_app(token, db_path=DB_FILE):
             folder = upload_folder(db)
         if not folder:
             raise HTTPException(409, "Escolha a pasta das músicas no app do PC.")
+        if free_space(folder) - int(declared or 0) < MIN_FREE:
+            raise HTTPException(507, LOW_SPACE)
         tmp = os.path.join(folder, f".tmp_{tid}_{secrets.token_hex(4)}{ext}")
         got = 0
         try:
@@ -667,6 +707,10 @@ def create_app(token, db_path=DB_FILE):
                     f.write(chunk)
             if got == 0 or (declared and got != int(declared)):
                 raise HTTPException(400, "envio incompleto")
+            if free_space(folder) < MIN_FREE:  # sem tamanho declarado: confere depois
+                raise HTTPException(507, LOW_SPACE)
+            if not looks_like_audio(tmp, ext):
+                raise HTTPException(415, "O arquivo não é uma música (ou está estragado).")
             size, fp = fingerprint(tmp)
             with open_db() as db:
                 if db.track(tid) is not None:

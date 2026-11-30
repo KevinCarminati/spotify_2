@@ -88,6 +88,7 @@ class LocalData {
   Set<String> uploaded = {};
   Set<String> phoneLyrics = {};
   Set<String> pendingLyrics = {};
+  Set<String> refused = {}; // músicas que o PC recusou (não são áudio): não tenta de novo
 
   LocalData(this.file);
 
@@ -109,6 +110,7 @@ class LocalData {
         d.uploaded = ids('uploaded');
         d.phoneLyrics = ids('phone_lyrics');
         d.pendingLyrics = ids('pending_lyrics');
+        d.refused = ids('refused');
       }
     } catch (_) {
       // arquivo estragado: guarda uma cópia para análise e começa do zero
@@ -129,6 +131,7 @@ class LocalData {
       'uploaded': uploaded.toList(),
       'phone_lyrics': phoneLyrics.toList(),
       'pending_lyrics': pendingLyrics.toList(),
+      'refused': refused.toList(),
     }), flush: true);
     await tmp.rename(file.path);
   }

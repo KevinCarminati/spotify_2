@@ -55,15 +55,22 @@ void main() {
 
   Stream<List<int>> Function() bytes(List<int> b) => () => Stream.value(b);
 
+  /// Arquivo falso de [n] bytes com a assinatura do formato no começo.
+  List<int> audio(String ext, int n, int fill) {
+    final sig = {'mp3': 'ID3', 'flac': 'fLaC', 'ogg': 'OggS'}[ext]!.codeUnits;
+    return [...sig, ...List.filled(n - sig.length, fill)];
+  }
+
   test('escolher arquivos: copia, não repete e recusa formato errado', () async {
     final repo = await Repo.open();
     await repo.startPhoneOnly();
     final (r1, ids) = await repo.addFiles([
-      ('0003 - Banda - Um.mp3', bytes(List.filled(40000, 1))),
-      ('Dois.flac', bytes(List.filled(30000, 2))),
+      ('0003 - Banda - Um.mp3', bytes(audio('mp3', 40000, 1))),
+      ('Dois.flac', bytes(audio('flac', 30000, 2))),
+      ('Falsa.mp3', bytes(List.filled(30000, 3))), // só o nome de música
       ('capa.jpg', bytes([1, 2, 3])),
     ]);
-    expect((r1.added, r1.failed, r1.repeated), (2, 1, 0));
+    expect((r1.added, r1.failed, r1.repeated), (2, 2, 0));
     final t = repo.tracks[ids[0]]!;
     expect((t.title, t.artist, t.number, t.ext, t.own, t.path), ('Um', 'Banda', '0003', 'mp3', true, null));
     expect(t.fpSize, 40000);
@@ -72,7 +79,7 @@ void main() {
     expect(repo.library, ids);
     expect(repo.cache.ownDir.listSync().length, 2); // sem .tmp sobrando
     // a mesma música de novo (outro nome): não entra
-    final (r2, _) = await repo.addFiles([('outro nome.mp3', bytes(List.filled(40000, 1)))]);
+    final (r2, _) = await repo.addFiles([('outro nome.mp3', bytes(audio('mp3', 40000, 1)))]);
     expect((r2.added, r2.repeated), (0, 1));
     expect(repo.cache.ownDir.listSync().length, 2);
     // continua depois de reabrir
@@ -83,15 +90,16 @@ void main() {
 
   test('pasta vigiada: novas, renomeada, sumida e de volta', () async {
     final music = await Directory('${dir.path}/Music/sub').create(recursive: true);
-    File('${dir.path}/Music/A - Um.mp3').writeAsBytesSync(List.filled(20000, 5));
-    File('${music.path}/Dois.ogg').writeAsBytesSync(List.filled(21000, 6));
+    File('${dir.path}/Music/A - Um.mp3').writeAsBytesSync(audio('mp3', 20000, 5));
+    File('${music.path}/Dois.ogg').writeAsBytesSync(audio('ogg', 21000, 6));
+    File('${music.path}/Falsa.ogg').writeAsBytesSync(List.filled(21000, 7));
     File('${dir.path}/Music/nota.txt').writeAsStringSync('x');
     final repo = await Repo.open();
     await repo.startPhoneOnly();
     await repo.setWatchedFolder('${dir.path}/Music');
 
     var r = (await repo.scanFolder())!;
-    expect((r.added, r.failed), (2, 0));
+    expect((r.added, r.failed), (2, 1)); // Falsa.ogg não é música
     expect(repo.library.length, 2);
     final um = repo.tracks.values.firstWhere((t) => t.title == 'Um');
     expect((um.artist, um.own, um.path!.endsWith('A - Um.mp3')), ('A', false, true));

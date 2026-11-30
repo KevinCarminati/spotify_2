@@ -51,6 +51,35 @@ Future<(int, String)> fingerprint(File f) async {
   return (number, title, artist);
 }
 
+/// O arquivo começa com a assinatura do formato da extensão? (MP3: "ID3" ou cabeçalho de
+/// quadro; WAV: "RIFF....WAVE"; OGG: "OggS"; FLAC: "fLaC"). Recusa arquivos que só têm o
+/// nome de música. O PC confere de novo ao receber (e também lê a duração).
+Future<bool> looksLikeAudio(File f, String ext) async {
+  List<int> h;
+  try {
+    final raf = await f.open();
+    try {
+      h = await raf.read(12);
+    } finally {
+      await raf.close();
+    }
+  } catch (_) {
+    return false;
+  }
+  bool starts(String s) => h.length >= s.length && String.fromCharCodes(h.take(s.length)) == s;
+  switch (ext) {
+    case 'mp3':
+      return starts('ID3') || (h.length > 1 && h[0] == 0xFF && (h[1] & 0xE0) == 0xE0);
+    case 'wav':
+      return starts('RIFF') && h.length >= 12 && String.fromCharCodes(h.sublist(8, 12)) == 'WAVE';
+    case 'ogg':
+      return starts('OggS');
+    case 'flac':
+      return starts('fLaC') || starts('ID3');
+  }
+  return false;
+}
+
 String extOf(String name) {
   final dot = name.lastIndexOf('.');
   return dot < 0 ? '' : name.substring(dot + 1).toLowerCase();
