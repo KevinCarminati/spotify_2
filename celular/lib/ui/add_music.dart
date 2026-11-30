@@ -4,6 +4,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../app.dart';
 import '../core/log.dart';
+import 'edit_lists.dart';
 
 // "Adicionar músicas": pelo seletor de arquivos (o app copia) e pela pasta vigiada (as músicas
 // ficam onde estão).
@@ -20,7 +21,7 @@ Future<void> showAddMenu(BuildContext context) async {
           padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
           child: Align(
             alignment: Alignment.centerLeft,
-            child: Text('Adicionar músicas', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            child: Text('Adicionar', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
           ),
         ),
         ListTile(
@@ -28,6 +29,11 @@ Future<void> showAddMenu(BuildContext context) async {
           title: const Text('Escolher arquivos'),
           subtitle: const Text('Marque uma ou várias músicas. O app guarda uma cópia.', style: TextStyle(color: C.sub)),
           onTap: () => Navigator.pop(c, 'arquivos'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.playlist_add),
+          title: const Text('Nova playlist'),
+          onTap: () => Navigator.pop(c, 'playlist'),
         ),
         ListTile(
           leading: const Icon(Icons.folder_outlined),
@@ -48,6 +54,8 @@ Future<void> showAddMenu(BuildContext context) async {
       await chooseFolder(context);
     case 'procurar':
       await scanFolder(context);
+    case 'playlist':
+      await newPlaylist(context);
   }
 }
 
@@ -71,6 +79,10 @@ Future<List<String>> pickFiles(BuildContext context) async {
     await FilePicker.clearTemporaryFiles();
   } catch (_) {}
   if (context.mounted) toast(context, res.summary());
+  // opção de já pôr as músicas novas numa playlist
+  if (ids.isNotEmpty && context.mounted) {
+    await addToPlaylistSheet(context, ids, question: 'Adicionar também a uma playlist?');
+  }
   return ids;
 }
 

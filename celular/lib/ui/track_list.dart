@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../app.dart';
 import '../core/cache.dart';
 import '../core/models.dart';
+import 'edit_lists.dart';
 import 'widgets.dart';
 
 /// Uma lista de músicas (playlist, curtidas ou a biblioteca inteira).
@@ -85,6 +86,21 @@ class _TrackListScreenState extends State<TrackListScreen> {
                     if (!_filtering) _filter = '';
                   }),
                 ),
+                if (!widget.library && !widget.favorites && repo.playlist(widget.id) != null)
+                  PopupMenuButton<String>(
+                    onSelected: (v) async {
+                      final p = repo.playlist(widget.id);
+                      if (p == null) return;
+                      if (v == 'renomear') await renamePlaylist(context, p);
+                      if (v != 'apagar' || !context.mounted) return;
+                      final gone = await deletePlaylist(context, p);
+                      if (gone && context.mounted) Navigator.of(context).pop();
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'renomear', child: Text('Renomear')),
+                      PopupMenuItem(value: 'apagar', child: Text('Apagar playlist')),
+                    ],
+                  ),
               ],
             ),
             SliverToBoxAdapter(
@@ -108,7 +124,7 @@ class _TrackListScreenState extends State<TrackListScreen> {
                     ),
                   ),
                   const SizedBox(height: 18),
-                  Text(widget.title, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+                  Text(repo.playlist(widget.id)?.label ?? widget.title, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 6),
                   Text(
                     '${plural(all.length, 'música', 'músicas')}'
@@ -160,6 +176,7 @@ class _TrackListScreenState extends State<TrackListScreen> {
               itemCount: shown.length,
               itemBuilder: (context, i) => TrackTile(
                 track: shown[i],
+                inList: widget.library ? null : widget.id,
                 onTap: () => _play(shown, i),
               ),
             ),

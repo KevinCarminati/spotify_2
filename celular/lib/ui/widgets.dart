@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../app.dart';
 import '../core/models.dart';
+import 'edit_lists.dart';
 
 /// Logo do app: disco verde com equalizador (o mesmo desenho do PC).
 class Logo extends StatelessWidget {
@@ -194,7 +195,9 @@ class TrackTile extends StatelessWidget {
   final VoidCallback onTap;
   final bool showCover;
   final int? number;
-  const TrackTile({super.key, required this.track, required this.onTap, this.showCover = true, this.number});
+  final String? inList; // playlist aberta (o menu mostra "Remover")
+  const TrackTile(
+      {super.key, required this.track, required this.onTap, this.showCover = true, this.number, this.inList});
 
   @override
   Widget build(BuildContext context) {
@@ -210,10 +213,11 @@ class TrackTile extends StatelessWidget {
               : track.missing
                   ? 'O arquivo desta música não foi encontrado no PC.'
                   : 'Sem conexão com o PC e esta música não está baixada.'),
+          onLongPress: () => showTrackMenu(context, track, inList: inList),
           child: Opacity(
             opacity: ok ? 1 : 0.4,
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+              padding: const EdgeInsets.fromLTRB(16, 7, 4, 7),
               child: Row(children: [
                 if (showCover) CoverImage(track: track, size: 48),
                 if (!showCover && number != null)
@@ -245,6 +249,12 @@ class TrackTile extends StatelessWidget {
                     child: Text(fmtTime(Duration(seconds: track.duration!.round())),
                         style: const TextStyle(color: C.sub, fontSize: 12.5)),
                   ),
+                IconButton(
+                  tooltip: 'Mais opções',
+                  icon: const Icon(Icons.more_vert, color: C.sub, size: 20),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => showTrackMenu(context, track, inList: inList),
+                ),
               ]),
             ),
           ),

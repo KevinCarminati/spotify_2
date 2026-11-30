@@ -507,7 +507,7 @@ class LibraryTab extends StatelessWidget {
                       child: Text('Sua biblioteca', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
                     ),
                     IconButton(
-                      tooltip: 'Adicionar músicas',
+                      tooltip: 'Adicionar músicas ou playlist',
                       icon: const Icon(Icons.add),
                       onPressed: () => showAddMenu(context),
                     ),
