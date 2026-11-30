@@ -205,9 +205,11 @@ class TrackTile extends StatelessWidget {
         final ok = repo.playable(track);
         final cached = repo.cache.has(track);
         return InkWell(
-          onTap: ok ? onTap : () => toast(context, track.missing
-              ? 'O arquivo desta música não foi encontrado no PC.'
-              : 'Sem conexão com o PC e esta música não está baixada.'),
+          onTap: ok ? onTap : () => toast(context, track.path != null || track.own
+              ? 'O arquivo desta música não está mais no celular (saiu da pasta de músicas?).'
+              : track.missing
+                  ? 'O arquivo desta música não foi encontrado no PC.'
+                  : 'Sem conexão com o PC e esta música não está baixada.'),
           child: Opacity(
             opacity: ok ? 1 : 0.4,
             child: Padding(

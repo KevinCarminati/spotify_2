@@ -43,7 +43,7 @@ class Track {
     this.fpHash,
   });
 
-  Track copyWith({double? duration, bool? own, bool? lyrics, List<String>? translations}) => Track(
+  Track copyWith({double? duration, bool? own, bool? lyrics, List<String>? translations, String? path}) => Track(
         id: id,
         title: title,
         artist: artist,
@@ -56,7 +56,7 @@ class Track {
         lyrics: lyrics ?? this.lyrics,
         translations: translations ?? this.translations,
         own: own ?? this.own,
-        path: path,
+        path: path ?? this.path,
         fpSize: fpSize,
         fpHash: fpHash,
       );

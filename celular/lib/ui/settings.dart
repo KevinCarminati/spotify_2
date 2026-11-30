@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../app.dart';
 import '../core/cache.dart';
 import '../core/log.dart';
+import 'add_music.dart';
 import 'connect.dart';
 
 /// Configurações do app do celular: conexão com o PC e músicas guardadas no celular.
@@ -64,7 +65,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('Configurações')),
       body: ListenableBuilder(
-        listenable: Listenable.merge([repo, repo.cache]),
+        listenable: Listenable.merge([repo, repo.cache, repo.importing]),
         builder: (context, _) {
           final cache = repo.cache;
           return ListView(padding: const EdgeInsets.only(bottom: 32), children: [
@@ -119,6 +120,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 style: const TextStyle(color: C.sub),
               ),
             ),
+            ListTile(
+              leading: const Icon(Icons.folder_outlined),
+              title: const Text('Pasta de músicas'),
+              subtitle: Text(
+                repo.watchedFolder == null
+                    ? 'Nenhuma. Escolha uma pasta e o app pega as músicas dela sozinho (sem copiar), '
+                        'ao abrir e ao puxar a lista para atualizar.'
+                    : repo.watchedFolder!,
+                style: const TextStyle(color: C.sub),
+              ),
+            ),
+            _Action(
+              icon: Icons.drive_folder_upload_outlined,
+              text: repo.watchedFolder == null ? 'Escolher a pasta' : 'Trocar a pasta',
+              onTap: repo.importing.busy ? null : () => chooseFolder(context),
+            ),
+            if (repo.watchedFolder != null) ...[
+              _Action(
+                icon: Icons.search,
+                text: 'Procurar músicas novas agora',
+                onTap: repo.importing.busy ? null : () => scanFolder(context),
+              ),
+              _Action(
+                icon: Icons.folder_off_outlined,
+                text: 'Parar de usar a pasta',
+                onTap: () async {
+                  await repo.setWatchedFolder(null);
+                  if (context.mounted) toast(context, 'Pronto. As músicas que já entraram continuam.');
+                },
+              ),
+            ],
             if (!repo.phoneOnly) ..._cacheOptions(cache),
 
             // ------------------------------------------------ Registro de erros

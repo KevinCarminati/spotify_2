@@ -15,7 +15,8 @@ val keyProps = Properties().apply {
 
 android {
     namespace = "local.spotify2.spotify2_celular"
-    compileSdk = flutter.compileSdkVersion
+    // 37: o permission_handler pede compilar com a API 37 (plataforma android-37.0 já instalada)
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

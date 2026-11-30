@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app.dart';
+import 'add_music.dart';
 import 'player_screen.dart';
 import 'tabs.dart';
 
@@ -28,6 +29,10 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       if (mounted) toast(context, m);
     });
     // sem conexão: tenta de novo a cada 30 s enquanto o app está aberto
+    // pasta vigiada: procura músicas novas ao abrir o app (sem pedir permissão aqui)
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) scanFolder(context, quiet: true);
+    });
     _retry = Timer.periodic(const Duration(seconds: 30), (_) {
       if (repo.connected && !repo.online && !repo.loading) repo.refresh(playing: player.current.value?.id);
     });

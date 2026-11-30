@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../app.dart';
 import '../core/models.dart';
+import 'add_music.dart';
 import 'settings.dart';
 import 'track_list.dart';
 import 'widgets.dart';
@@ -17,7 +18,11 @@ void openLibrary(BuildContext context) => Navigator.of(context).push(MaterialPag
 void openSettings(BuildContext context) =>
     Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
 
-Future<void> _refresh() => repo.refresh(playing: player.current.value?.id);
+/// Puxar a lista para baixo: atualiza do PC e procura músicas novas na pasta vigiada.
+Future<void> _refresh(BuildContext context) async {
+  await repo.refresh(playing: player.current.value?.id);
+  if (context.mounted) await scanFolder(context, quiet: true);
+}
 
 // ------------------------------------------------------------------ Início
 class HomeTab extends StatelessWidget {
@@ -60,7 +65,7 @@ class HomeTab extends StatelessWidget {
           body: SafeArea(
             bottom: false,
             child: RefreshIndicator(
-              onRefresh: _refresh,
+              onRefresh: () => _refresh(context),
               color: C.accent,
               child: ListView(padding: EdgeInsets.zero, children: [
                 const OfflineBanner(),
@@ -85,7 +90,9 @@ class HomeTab extends StatelessWidget {
                 if (!repo.hasData && !repo.loading)
                   Padding(
                     padding: const EdgeInsets.all(32),
-                    child: Text(repo.error ?? 'Nenhuma música ainda.',
+                    child: Text(
+                        repo.error ??
+                            'Nenhuma música ainda. Em Sua biblioteca, toque em + para adicionar as músicas do celular.',
                         textAlign: TextAlign.center, style: const TextStyle(color: C.sub)),
                   ),
                 if (repo.hasData) ...[
@@ -486,10 +493,11 @@ class LibraryTab extends StatelessWidget {
           body: SafeArea(
             bottom: false,
             child: RefreshIndicator(
-              onRefresh: _refresh,
+              onRefresh: () => _refresh(context),
               color: C.accent,
               child: ListView(padding: EdgeInsets.zero, children: [
                 const OfflineBanner(),
+                const ImportBanner(),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 14, 4, 8),
                   child: Row(children: [
@@ -497,6 +505,11 @@ class LibraryTab extends StatelessWidget {
                     const SizedBox(width: 12),
                     const Expanded(
                       child: Text('Sua biblioteca', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+                    ),
+                    IconButton(
+                      tooltip: 'Adicionar músicas',
+                      icon: const Icon(Icons.add),
+                      onPressed: () => showAddMenu(context),
                     ),
                     IconButton(
                       tooltip: 'Configurações',
@@ -516,7 +529,7 @@ class LibraryTab extends StatelessWidget {
                 _LibRow(
                   cover: ListCover(id: 'biblioteca', trackIds: repo.library, library: true, size: 64),
                   title: 'Todas as músicas',
-                  subtitle: '${repo.phoneOnly ? 'No celular' : 'Pasta do PC'} · ${plural(repo.library.length, 'música', 'músicas')}',
+                  subtitle: '${repo.phoneOnly ? 'No celular' : repo.local.library.isEmpty ? 'Pasta do PC' : 'PC e celular'} · ${plural(repo.library.length, 'música', 'músicas')}',
                   ids: repo.library,
                   onTap: () => openLibrary(context),
                 ),

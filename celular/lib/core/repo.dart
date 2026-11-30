@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
 import 'cache.dart';
+import 'importer.dart';
 import 'local.dart';
 import 'log.dart';
 import 'models.dart';
@@ -260,6 +261,160 @@ class Repo extends ChangeNotifier {
       'synced': syncedAt,
     }));
     await tmp.rename(_snapshot.path);
+  }
+
+  // ------------------------------------------------- adicionar músicas
+  /// Andamento de "Adicionar músicas" e da procura na pasta (para a tela).
+  final ImportProgress importing = ImportProgress();
+
+  /// Já existe uma música do celular com esta impressão digital (devolve ela).
+  Track? _sameFile(int size, String hash) {
+    for (final t in local.tracks.values) {
+      if (t.fpSize == size && t.fpHash == hash) return t;
+    }
+    return null;
+  }
+
+  /// Copia para o celular (`minhas/`) os arquivos escolhidos no seletor. [files]: nome do
+  /// arquivo e como ler o conteúdo. Músicas que já estão no celular não entram de novo.
+  /// Devolve o resultado e os IDs adicionados (na ordem).
+  Future<(ImportResult, List<String>)> addFiles(List<(String, Stream<List<int>> Function())> files) async {
+    final res = ImportResult();
+    final ids = <String>[];
+    importing.start('Copiando músicas', files.length);
+    try {
+      for (final (name, open) in files) {
+        final ext = extOf(name);
+        if (!audioExts.contains(ext)) {
+          res.failed++;
+          Log.write('formato não aceito: $name');
+          importing.step();
+          continue;
+        }
+        final id = newId();
+        final dest = File('${cache.ownDir.path}/$id.$ext');
+        final tmp = File('${dest.path}.tmp');
+        try {
+          final sink = tmp.openWrite();
+          try {
+            await sink.addStream(open());
+          } finally {
+            await sink.close();
+          }
+          final (size, hash) = await fingerprint(tmp);
+          if (_sameFile(size, hash) != null) {
+            await tmp.delete();
+            res.repeated++;
+          } else {
+            await tmp.rename(dest.path);
+            final t = await makeTrack(dest, name, id: id);
+            local.tracks[id] = t;
+            local.library.add(id);
+            ids.add(id);
+            res.added++;
+          }
+        } catch (e) {
+          res.failed++;
+          Log.write('falha ao copiar $name', e);
+          try {
+            if (await tmp.exists()) await tmp.delete();
+          } catch (_) {}
+        }
+        importing.step();
+        if (importing.done % 10 == 0) await local.save();
+      }
+    } finally {
+      await local.save();
+      _rebuild();
+      importing.finish();
+      notifyListeners();
+    }
+    Log.write('adicionar músicas: ${res.summary()}');
+    return (res, ids);
+  }
+
+  /// Pasta vigiada (caminho), ou null.
+  String? get watchedFolder => prefs.getString('pasta');
+
+  Future<void> setWatchedFolder(String? path) async {
+    if (path == null) {
+      await prefs.remove('pasta');
+    } else {
+      await prefs.setString('pasta', path);
+    }
+    notifyListeners();
+  }
+
+  /// Procura músicas novas na pasta vigiada. As músicas ficam onde estão ([Track.path]).
+  /// Arquivo renomeado/movido dentro da pasta é reconhecido pela impressão digital (continua
+  /// nas playlists); arquivo que sumiu sai da biblioteca, mas fica nas playlists.
+  Future<ImportResult?> scanFolder() async {
+    final folder = watchedFolder;
+    if (folder == null || importing.busy) return null;
+    final dir = Directory(folder);
+    final res = ImportResult();
+    if (!await dir.exists()) {
+      Log.write('pasta vigiada não encontrada: $folder');
+      return res;
+    }
+    importing.start('Procurando músicas na pasta', 0);
+    try {
+      final files = await listAudio(dir);
+      importing.total = files.length;
+      final byPath = {for (final t in local.tracks.values) if (t.path != null) t.path!: t};
+      final present = {for (final f in files) f.path};
+      // músicas da pasta cujo arquivo sumiu (podem ter sido renomeadas)
+      final lost = [
+        for (final t in byPath.values)
+          if (t.path!.startsWith(folder) && !present.contains(t.path)) t
+      ];
+      final inLibrary = local.library.toSet();
+      for (final f in files) {
+        final known = byPath[f.path];
+        if (known != null) {
+          if (!inLibrary.contains(known.id)) local.library.add(known.id); // voltou
+          importing.step();
+          continue;
+        }
+        try {
+          final (size, hash) = await fingerprint(f);
+          Track? moved;
+          for (final t in lost) {
+            if (t.fpSize == size && t.fpHash == hash) moved = t;
+          }
+          if (moved != null) {
+            lost.remove(moved);
+            local.tracks[moved.id] = moved.copyWith(path: f.path);
+            if (!inLibrary.contains(moved.id)) local.library.add(moved.id);
+            res.moved++;
+          } else if (_sameFile(size, hash) != null) {
+            res.repeated++;
+          } else {
+            final t = await makeTrack(f, f.uri.pathSegments.last, path: f.path);
+            local.tracks[t.id] = t;
+            local.library.add(t.id);
+            res.added++;
+          }
+        } catch (e) {
+          res.failed++;
+          Log.write('falha ao ler ${f.path}', e);
+        }
+        importing.step();
+      }
+      if (lost.isNotEmpty) {
+        final drop = {for (final t in lost) t.id};
+        final before = local.library.length;
+        local.library = [for (final id in local.library) if (!drop.contains(id)) id];
+        res.gone = before - local.library.length;
+      }
+    } finally {
+      await local.save();
+      _rebuild();
+      importing.finish();
+      notifyListeners();
+    }
+    Log.write('pasta vigiada: ${res.summary()}');
+    return res;
   }
 
   // ------------------------------------------------- playlists e favoritas
