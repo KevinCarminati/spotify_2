@@ -10,6 +10,62 @@ from ..utils import norm
 class PlaylistsMixin:
     """Gerenciamento de playlists e favoritas."""
 
+    # ------------------------------------------- mudanças feitas pelo celular
+    WATCH_MS = 2000
+
+    def watch_db(self):
+        """O servidor do celular grava no mesmo banco: a cada 2 s, confere se as playlists
+        mudaram ou se chegaram músicas, e recarrega (senão a próxima gravação do app
+        apagaria o que veio do celular)."""
+        try:
+            busy = self.drag_moved or self.drag_row is not None
+            if not busy and self.db.lists_changed():
+                self.reload_lists()
+            if self.db.uploads_changed():
+                self.reload_library()
+        except Exception as e:
+            print("Erro ao conferir o banco:", e)
+        self.after(self.WATCH_MS, self.watch_db)
+
+    def reload_lists(self):
+        old_ids = dict(self.db.list_ids)  # nome -> ID, antes de recarregar
+        self.playlists, self.favorites = self.db.load_lists()
+        self.fav_set = {norm(p) for p in self.favorites}
+        names = {pid: n for n, pid in self.db.list_ids.items()}
+
+        def follow(view):  # a playlist pode ter sido renomeada no celular
+            if view in (LIBRARY, FAVORITES, DUPLICATES, None) or view in self.playlists:
+                return view
+            return names.get(old_ids.get(view))
+
+        if self.queue_view not in (LIBRARY, FAVORITES, DUPLICATES, None):
+            self.queue_view = follow(self.queue_view)
+        cv = self.current_view
+        if cv in (LIBRARY, DUPLICATES):
+            self.refresh_side()
+            return
+        new = follow(cv)
+        if new is None:  # a playlist aberta foi apagada no celular
+            settings, lyrics = self.settings_open, self.lyr_open
+            self.show_view(LIBRARY)  # fecha os painéis: reabre o que estava aberto
+            if settings:
+                self.show_settings()
+            elif lyrics:
+                self.show_lyrics()
+            return
+        paths = self.favorites if new == FAVORITES else self.playlists.get(new, [])
+        if new == FAVORITES:
+            paths = [p for p in paths if os.path.exists(p)]
+        if new != cv:
+            self.current_view = new
+            self.hdr_title = new
+            self.draw_header()
+        if [norm(t.path) for t in self.items] != [norm(p) for p in paths]:
+            self.items = [Track(p) for p in paths]
+            self.order_undo.clear()
+            self.refresh_tree()
+        self.refresh_side()
+
     def save_playlist(self):
         if self.current_view == FAVORITES:
             self.favorites = [t.path for t in self.items]

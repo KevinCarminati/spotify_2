@@ -65,20 +65,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('Configurações')),
       body: ListenableBuilder(
-        listenable: Listenable.merge([repo, repo.cache, repo.importing]),
+        listenable: Listenable.merge([repo, repo.cache, repo.importing, repo.syncing]),
         builder: (context, _) {
           final cache = repo.cache;
           return ListView(padding: const EdgeInsets.only(bottom: 32), children: [
             // ------------------------------------------------------- Conexão
             const _Header('Conexão com o PC'),
-            if (repo.phoneOnly)
+            if (repo.phoneOnly) ...[
               const ListTile(
                 leading: Icon(Icons.phone_android, color: C.accent),
                 title: Text('Só no celular'),
-                subtitle: Text('O app funciona sem o PC. Conectar a um PC (para backup) vem numa próxima versão.',
+                subtitle: Text('O app funciona sem o PC. Conectado a um PC, as suas músicas, playlists e '
+                    'letras vão para ele, que fica sendo o backup.',
                     style: TextStyle(color: C.sub)),
-              )
-            else ...[
+              ),
+              _Action(icon: Icons.qr_code_scanner, text: 'Conectar a um PC', onTap: _connectPc),
+            ] else ...[
               ListTile(
                 leading: Icon(repo.online ? Icons.cloud_done : Icons.cloud_off,
                     color: repo.online ? C.accent : const Color(0xFFF5C542)),
@@ -105,6 +107,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 text: 'Esquecer o PC e usar só no celular',
                 onTap: _forgetPc,
               ),
+              ..._syncSection(),
             ],
 
             // ---------------------------------------------- Músicas no celular
@@ -152,6 +155,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ],
             if (!repo.phoneOnly) ..._cacheOptions(cache),
+
+            // ---------------------------------------------------------- Letras
+            const _Header('Letras'),
+            SwitchListTile(
+              value: repo.autoLyrics,
+              onChanged: repo.setAutoLyrics,
+              title: const Text('Buscar letra sozinho'),
+              subtitle: const Text(
+                  'Ao tocar uma música sem letra, o celular busca no LRCLIB e só guarda se tiver certeza '
+                  '(mesmo título, artista e duração). Para escolher você mesmo: player › Buscar letra.',
+                  style: TextStyle(color: C.sub)),
+            ),
 
             // ------------------------------------------------ Registro de erros
             const _Header('Registro de erros'),
@@ -288,6 +303,73 @@ class _SettingsScreenState extends State<SettingsScreen> {
           },
         ),
       ];
+
+  List<Widget> _syncSection() {
+    final up = repo.toUpload.length, ch = repo.pendingChanges, ly = repo.pendingLyrics;
+    final parts = [
+      if (up > 0) plural(up, 'música', 'músicas'),
+      if (ly > 0) plural(ly, 'letra', 'letras'),
+      if (ch > 0) plural(ch, 'mudança nas playlists', 'mudanças nas playlists'),
+    ];
+    final busy = repo.syncing.busy;
+    return [
+      const _Header('Sincronização com o PC'),
+      ListTile(
+        leading: Icon(busy ? Icons.sync : parts.isEmpty ? Icons.cloud_done_outlined : Icons.cloud_upload_outlined,
+            color: parts.isEmpty ? C.accent : C.fg),
+        title: Text(busy
+            ? '${repo.syncing.text} (${repo.syncing.done + 1 > repo.syncing.total ? repo.syncing.total : repo.syncing.done + 1} de ${repo.syncing.total})…'
+            : parts.isEmpty
+                ? 'Tudo enviado ao PC'
+                : 'Falta enviar: ${parts.join(', ')}'),
+        subtitle: Text(
+          [
+            if (repo.syncNote != null) repo.syncNote!,
+            'O que você adiciona ou muda no celular (músicas, letras, playlists e curtidas) vai para o PC, '
+                'que fica sendo o backup; o que é novo no PC vem para cá.',
+          ].join('\n'),
+          style: TextStyle(color: repo.syncNote != null ? const Color(0xFFF5C542) : C.sub),
+        ),
+      ),
+      if (busy)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: LinearProgressIndicator(
+              value: repo.syncing.total > 0 ? repo.syncing.done / repo.syncing.total : null),
+        ),
+      SwitchListTile(
+        value: repo.syncWifiOnly,
+        onChanged: repo.setSyncWifiOnly,
+        title: const Text('Enviar músicas só no Wi-Fi'),
+        subtitle: const Text('Letras e playlists vão sempre (são pequenas).', style: TextStyle(color: C.sub)),
+      ),
+      _Action(
+        icon: Icons.sync,
+        text: 'Sincronizar agora',
+        onTap: busy || repo.loading ? null : () => repo.refresh(playing: player.current.value?.id),
+      ),
+    ];
+  }
+
+  Future<void> _connectPc() async {
+    final n = repo.tracks.length;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Conectar a um PC?'),
+        content: Text('Depois de conectar, ${plural(n, 'a música', 'as $n músicas')} do celular, as playlists, '
+            'as curtidas e as letras vão para o PC (as músicas entram na pasta escolhida no app do PC, '
+            'em Configurações › Celular). As músicas do PC também passam a aparecer aqui. '
+            'Músicas que o PC já tem não são enviadas de novo.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Continuar')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ConnectScreen(again: true)));
+  }
 
   Future<void> _forgetPc() async {
     final n = repo.notDownloaded;

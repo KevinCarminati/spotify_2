@@ -43,8 +43,18 @@ class Track {
     this.fpHash,
   });
 
-  Track copyWith({double? duration, bool? own, bool? lyrics, List<String>? translations, String? path}) => Track(
-        id: id,
+  Track copyWith({
+    String? id,
+    double? duration,
+    bool? own,
+    bool? lyrics,
+    List<String>? translations,
+    String? path,
+    int? fpSize,
+    String? fpHash,
+  }) =>
+      Track(
+        id: id ?? this.id,
         title: title,
         artist: artist,
         number: number,
@@ -57,8 +67,8 @@ class Track {
         translations: translations ?? this.translations,
         own: own ?? this.own,
         path: path ?? this.path,
-        fpSize: fpSize,
-        fpHash: fpHash,
+        fpSize: fpSize ?? this.fpSize,
+        fpHash: fpHash ?? this.fpHash,
       );
 
   factory Track.fromJson(Map<String, dynamic> j) => Track(
@@ -165,6 +175,17 @@ class Lyrics {
       translations: tr,
     );
   }
+
+  /// Mesmo formato do servidor (para guardar em `letras/<id>.json`).
+  Map<String, dynamic> toJson() => {
+        'synced': synced,
+        'offset': offset,
+        'lines': [for (final l in lines) {'t': l.t, 'text': l.text}],
+        'translations': {
+          for (final e in translations.entries)
+            e.key: {'name': e.value.name, 'lines': e.value.lines, 'stale': e.value.stale}
+        },
+      };
 
   /// Índice da linha que está tocando em [pos] segundos (-1 antes da primeira).
   int lineAt(double pos) {

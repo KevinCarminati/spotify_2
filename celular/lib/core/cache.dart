@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
 import 'log.dart';
+import 'lrclib.dart';
 import 'models.dart';
 
 /// Como as músicas ficam guardadas no celular (sempre na qualidade original, sem conversão).
@@ -32,12 +33,15 @@ enum CacheMode {
 ///   O cache nunca mexe nesta pasta.
 /// - `capas/<id>`: capa embutida no arquivo.
 /// - `letras/<id>.json`: letra (com traduções), como o servidor entrega.
+/// - `letras_celular/<id>.lrc`: letra achada pelo celular no LRCLIB (o cache nunca apaga;
+///   depois de enviada ao PC, vira um `letras/<id>.json` comum).
 class Cache extends ChangeNotifier {
   final SharedPreferences prefs;
   final Directory audioDir;
   final Directory ownDir;
   final Directory coverDir;
   final Directory lyricsDir;
+  final Directory phoneLyricsDir;
 
   CacheMode mode;
   int limitMb;
@@ -55,7 +59,7 @@ class Cache extends ChangeNotifier {
   Timer? _saveTimer;
   final Map<String, Future<File?>> _coverJobs = {};
 
-  Cache._(this.prefs, this.audioDir, this.ownDir, this.coverDir, this.lyricsDir, this.mode, this.limitMb,
+  Cache._(this.prefs, this.audioDir, this.ownDir, this.coverDir, this.lyricsDir, this.phoneLyricsDir, this.mode, this.limitMb,
       this.chosen, this.wifiOnly, this._lastPlayed);
 
   static Future<Cache> open(SharedPreferences prefs) async {
@@ -72,6 +76,7 @@ class Cache extends ChangeNotifier {
       await sub('minhas'),
       await sub('capas'),
       await sub('letras'),
+      await sub('letras_celular'),
       CacheMode.values.firstWhere((m) => m.name == prefs.getString('cache.modo'),
           orElse: () => CacheMode.auto),
       prefs.getInt('cache.limite') ?? 2048,
@@ -387,6 +392,13 @@ class Cache extends ChangeNotifier {
     if (!t.lyrics) return null;
     final mem = _lyrMem[t.id];
     if (mem != null) return mem;
+    final own = phoneLyricsFile(t.id);
+    if (own.existsSync()) {
+      try {
+        final l = parseLrc(own.readAsStringSync());
+        if (l != null) return _lyrMem[t.id] = l;
+      } catch (_) {}
+    }
     final f = lyricsFile(t.id);
     if (!f.existsSync()) return null;
     try {
@@ -402,7 +414,8 @@ class Cache extends ChangeNotifier {
   /// Chamadas repetidas para a mesma música enquanto a busca anda esperam a mesma busca.
   Future<Lyrics?> lyrics(Api? api, Track t) {
     if (!t.lyrics) return Future.value(null);
-    if (api == null) return Future.value(lyricsNow(t));
+    // letra achada no celular e ainda não enviada: o PC ainda não tem
+    if (api == null || phoneLyricsFile(t.id).existsSync()) return Future.value(lyricsNow(t));
     return _lyrJobs.putIfAbsent(t.id, () async {
       final f = lyricsFile(t.id);
       final sw = Stopwatch()..start();
@@ -420,5 +433,42 @@ class Cache extends ChangeNotifier {
         _lyrJobs.remove(t.id);
       }
     });
+  }
+
+  // ------------------------------------------------- letras achadas no celular
+  File phoneLyricsFile(String id) => File('${phoneLyricsDir.path}/$id.lrc');
+
+  /// Guarda a letra achada no LRCLIB (texto .lrc).
+  Future<void> savePhoneLyrics(String id, String lrc) async {
+    final f = phoneLyricsFile(id);
+    final tmp = File('${f.path}.tmp');
+    await tmp.writeAsString(lrc, flush: true);
+    await tmp.rename(f.path);
+    _lyrMem.remove(id);
+  }
+
+  /// A letra foi enviada ao PC: passa a ser uma letra comum do cache (`letras/<id>.json`),
+  /// que o PC atualiza (se ele já tinha outra, a dele vale).
+  Future<void> adoptPhoneLyrics(String id) async {
+    final f = phoneLyricsFile(id);
+    if (!await f.exists()) return;
+    final l = parseLrc(await f.readAsString());
+    if (l != null) await lyricsFile(id).writeAsString(jsonEncode(l.toJson()), flush: true);
+    await f.delete();
+    _lyrMem.remove(id);
+  }
+
+  /// Uma música mudou de ID (o PC já tinha a mesma música com outro ID).
+  Future<void> renameId(String from, String to) async {
+    for (final (a, b) in [
+      (phoneLyricsFile(from), phoneLyricsFile(to)),
+      (lyricsFile(from), lyricsFile(to)),
+      (coverFile(from), coverFile(to)),
+    ]) {
+      try {
+        if (await a.exists() && !await b.exists()) await a.rename(b.path);
+      } catch (_) {}
+    }
+    _lyrMem.remove(from);
   }
 }

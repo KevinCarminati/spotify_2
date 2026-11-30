@@ -11,8 +11,11 @@ Segurança:
   (navegador). Comparação em tempo constante.
 - As músicas são pedidas pelo ID do banco, nunca por caminho: não há como pedir um arquivo
   fora da biblioteca.
-- Por enquanto, nenhuma rota altera playlists ou arquivos (só registra no banco as músicas
-  novas da pasta da biblioteca, como o app faz).
+- Escrita (API versão 2, sincronização com o celular): músicas novas do celular só entram
+  na pasta escolhida para elas (nome limpo, nunca um caminho vindo de fora, sem substituir
+  arquivo existente, até 1 GB, só mp3/wav/ogg/flac); letras só são gravadas ao lado de uma
+  música do banco que ainda não tem letra (nunca substitui); playlists mudam só pelas
+  operações de apply_changes.
 
 Arquivos (em ~/.organizador_musicas):
 - servidor.json: porta e senha de acesso (criada na primeira vez).
@@ -29,6 +32,7 @@ import json
 import logging
 import logging.handlers
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -39,7 +43,7 @@ import time
 from urllib.parse import parse_qs
 
 from . import lrc
-from .biblioteca import Biblioteca, DB_FILE
+from .biblioteca import ID_RE, Biblioteca, DB_FILE, fingerprint
 from .constants import APP_NAME, AUDIO_EXTS, CONFIG_DIR
 from .track import Track
 from .utils import atomic_write, norm
@@ -48,7 +52,9 @@ CONF_FILE = os.path.join(CONFIG_DIR, "servidor.json")
 STATE_FILE = os.path.join(CONFIG_DIR, "servidor.estado.json")
 LOG_FILE = os.path.join(CONFIG_DIR, "servidor.log")
 DEFAULT_PORT = 8765
-API_VERSION = 1
+API_VERSION = 2  # 2: sincronização (músicas, letras e playlists vindas do celular)
+MAX_UPLOAD = 1024 ** 3
+MAX_JSON = 2 * 1024 * 1024
 COOKIE = "s2_token"
 TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
 MEDIA_TYPES = {".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".flac": "audio/flac"}
@@ -89,6 +95,54 @@ def new_token():
     conf["token"] = secrets.token_urlsafe(24)
     save_conf(conf)
     return conf["token"]
+
+
+# ------------------------------------------------- músicas vindas do celular
+def upload_folder_setting():
+    """Pasta escolhida para as músicas vindas do celular ("" = a pasta da biblioteca)."""
+    v = load_conf().get("upload_folder")
+    return v if isinstance(v, str) else ""
+
+
+def set_upload_folder(path):
+    conf = load_conf()
+    if path:
+        conf["upload_folder"] = os.path.normpath(path)
+    else:
+        conf.pop("upload_folder", None)
+    save_conf(conf)
+
+
+def upload_folder(db):
+    """Onde gravar as músicas vindas do celular: a pasta escolhida, ou a da biblioteca (aí
+    elas aparecem na Biblioteca do PC como as outras). None se nenhuma existir."""
+    for d in (upload_folder_setting(), db.get_meta("folder") or ""):
+        if d and os.path.isdir(d):
+            return d
+    return None
+
+
+BAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
+RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))}
+
+
+def safe_filename(name, ext):
+    """Nome de arquivo seguro a partir do nome mandado pelo celular (só o nome, sem pastas)."""
+    stem = os.path.splitext(os.path.basename(str(name).replace("\\", "/")))[0]
+    stem = " ".join(BAD_CHARS.sub(" ", stem).split()).strip(" .")[:150].strip(" .")
+    if not stem or stem.lower() in RESERVED or stem.startswith(".tmp_"):
+        stem = "Música do celular"
+    return stem + ext
+
+
+def free_path(folder, filename):
+    """Caminho que ainda não existe: "Nome.mp3", "Nome (2).mp3"..."""
+    stem, ext = os.path.splitext(filename)
+    path, n = os.path.join(folder, filename), 2
+    while os.path.exists(path) or os.path.exists(lrc.lyrics_path(path)):
+        path = os.path.join(folder, f"{stem} ({n}){ext}")
+        n += 1
+    return path
 
 
 # ---------------------------------------------------------------- Tailscale
@@ -499,6 +553,120 @@ def create_app(token, db_path=DB_FILE):
         if data is None:
             raise HTTPException(404, "esta música não tem letra")
         return data
+
+    # ------------------------------------------- escrita (sincronização, versão 2)
+    async def read_json(request):
+        if int(request.headers.get("content-length") or 0) > MAX_JSON:
+            raise HTTPException(413, "pedido grande demais")
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > MAX_JSON:
+                raise HTTPException(413, "pedido grande demais")
+        try:
+            data = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise HTTPException(400, "JSON inválido") from None
+        if not isinstance(data, dict):
+            raise HTTPException(400, "JSON inválido")
+        return data
+
+    @app.post("/api/tracks/match")
+    async def match(request: Request):
+        """Quais músicas do celular o PC já tem: {"tracks": [{id, size, hash}]} →
+        {"ids": {id do celular: id no PC}}. Mesmo ID (já enviada antes) ou mesma impressão
+        digital (a mesma música, que veio de outro jeito)."""
+        items = (await read_json(request)).get("tracks")
+        if not isinstance(items, list) or len(items) > 20000:
+            raise HTTPException(400, "lista de músicas inválida")
+        out = {}
+        with open_db() as db:
+            for it in items:
+                tid = it.get("id") if isinstance(it, dict) else None
+                if not isinstance(tid, str) or not ID_RE.match(tid):
+                    continue
+                if db.track(tid) is not None:
+                    out[tid] = tid
+                    continue
+                size, fp = it.get("size"), it.get("hash")
+                if isinstance(size, int) and isinstance(fp, str):
+                    found = db.find_fp(size, fp)
+                    if found:
+                        out[tid] = found
+        return {"ids": out}
+
+    @app.put("/api/tracks/{tid}/upload")
+    async def upload(tid: str, request: Request, name: str = ""):
+        """Recebe uma música do celular (corpo = o arquivo). Grava na pasta das músicas do
+        celular com o mesmo ID. Devolve {"id": ID no PC, "new": se gravou agora}."""
+        if not ID_RE.match(tid):
+            raise HTTPException(400, "ID inválido")
+        ext = os.path.splitext(name)[1].lower()
+        if ext not in AUDIO_EXTS:
+            raise HTTPException(415, "formato não aceito")
+        declared = request.headers.get("content-length")
+        if declared and (not declared.isdigit() or int(declared) > MAX_UPLOAD):
+            raise HTTPException(413, "arquivo grande demais")
+        with open_db() as db:
+            if db.track(tid) is not None:  # já veio antes (a resposta pode ter se perdido)
+                return {"id": tid, "new": False}
+            folder = upload_folder(db)
+        if not folder:
+            raise HTTPException(409, "Escolha a pasta das músicas no app do PC.")
+        tmp = os.path.join(folder, f".tmp_{tid}_{secrets.token_hex(4)}{ext}")
+        got = 0
+        try:
+            with open(tmp, "wb") as f:
+                async for chunk in request.stream():
+                    got += len(chunk)
+                    if got > MAX_UPLOAD:
+                        raise HTTPException(413, "arquivo grande demais")
+                    f.write(chunk)
+            if got == 0 or (declared and got != int(declared)):
+                raise HTTPException(400, "envio incompleto")
+            size, fp = fingerprint(tmp)
+            with open_db() as db:
+                if db.track(tid) is not None:
+                    return {"id": tid, "new": False}
+                same = db.find_fp(size, fp)
+                if same:
+                    return {"id": same, "new": False}
+                dest = free_path(folder, safe_filename(name, ext))
+                os.rename(tmp, dest)  # não substitui: falha se o nome já existir
+                db.add_track(dest, tid)
+            log.info("música recebida do celular: %s", os.path.basename(dest))
+            return {"id": tid, "new": True}
+        finally:
+            with contextlib.suppress(OSError):
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+
+    @app.put("/api/tracks/{tid}/lyrics")
+    async def put_lyrics(tid: str, request: Request):
+        """Letra achada pelo celular ({"lrc": texto}). Só grava se a música ainda não tiver
+        letra: nunca substitui (a do PC pode ter sido editada à mão)."""
+        text = (await read_json(request)).get("lrc")
+        if not isinstance(text, str) or not text.strip() or len(text.encode("utf-8")) > lrc.MAX_BYTES:
+            raise HTTPException(400, "letra inválida")
+        text = lrc.CTRL_RE.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
+        if lrc.parse(text) is None:
+            raise HTTPException(422, "letra vazia")
+        path = track_path(tid)
+        if os.path.exists(lrc.lyrics_path(path)):
+            return {"saved": False}
+        lrc.save_text(path, text)
+        log.info("letra recebida do celular: %s", os.path.basename(lrc.lyrics_path(path)))
+        return {"saved": True}
+
+    @app.post("/api/playlists/changes")
+    async def playlist_changes(request: Request):
+        """Mudanças feitas no celular nas playlists (ver Biblioteca.apply_changes)."""
+        changes = (await read_json(request)).get("changes")
+        if not isinstance(changes, list) or len(changes) > 10000:
+            raise HTTPException(400, "lista de mudanças inválida")
+        with open_db() as db:
+            n = db.apply_changes(changes)
+            return {"applied": n, "rev": db.revision()}
 
     return app
 

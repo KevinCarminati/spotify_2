@@ -69,13 +69,20 @@ class SettingsMixin:
         self.settings_row(card, "Conectar o app do celular",
                           "No app, toque em \"Ler QR code\" e aponte a câmera para o código.",
                           ("Mostrar QR code", "search", self.show_qr))
+        self.srv_up_lbl = self.settings_row(
+            card, "Músicas vindas do celular", "",
+            ("Escolher pasta", "folder", self.choose_upload_folder),
+            ("Usar a da biblioteca", "undo", self.reset_upload_folder))
         self.settings_note(
             card, "Para ouvir no celular de qualquer lugar: instale o Tailscale no PC e no "
                   "celular, entre com a mesma conta e ligue o servidor. No celular, com o "
                   "Tailscale ligado, conecte o app pelo QR code (ou abra o endereço acima no "
                   "navegador e digite a senha). "
                   "Ligado pelo botão ou com o Windows, o servidor continua ligado com o app "
-                  "fechado (o PC precisa ficar ligado e sem suspender). Só aparelhos da sua conta do Tailscale chegam até ele.")
+                  "fechado (o PC precisa ficar ligado e sem suspender). Só aparelhos da sua conta do Tailscale chegam até ele. "
+                  "Conectado, o celular sincroniza com o PC: as músicas, as letras e as "
+                  "mudanças nas playlists feitas no celular vêm para cá (o PC fica sendo o "
+                  "backup), e o que é novo no PC vai para o celular.")
 
     # ------------------------------------------------------------- blocos
     def settings_scroll_area(self, pan):
@@ -256,6 +263,42 @@ class SettingsMixin:
             "Ativado: o servidor liga ao entrar no Windows, mesmo sem abrir o app."
             if on_win else "Desativado: o servidor só liga pelo app."))
         self.srv_win_lbl.btns[0].set(*(("Desativar", "close") if on_win else ("Ativar", "check")))
+        try:
+            up = servidor.upload_folder_setting()
+        except Exception:
+            up = ""
+        self.srv_up_lbl.config(text=(
+            f"{up}\nAs músicas adicionadas no celular são copiadas para esta pasta ao sincronizar."
+            if up else
+            "A pasta da biblioteca: as músicas adicionadas no celular aparecem na Biblioteca "
+            "(no fim, sem número) ao sincronizar."))
+        reset = self.srv_up_lbl.btns[1]  # "Usar a da biblioteca" só aparece com outra pasta
+        if up:
+            reset.pack(side="right", padx=(8, 0), before=self.srv_up_lbl.btns[0])
+        else:
+            reset.pack_forget()
+
+    def choose_upload_folder(self):
+        from tkinter import filedialog
+        path = filedialog.askdirectory(
+            title="Pasta para as músicas vindas do celular", parent=self,
+            initialdir=servidor.upload_folder_setting() or self.folder or os.path.expanduser("~"))
+        if not path:
+            return
+        if self.folder and os.path.normcase(os.path.normpath(path)) == os.path.normcase(self.folder):
+            path = ""  # a própria pasta da biblioteca: é o padrão
+        try:
+            servidor.set_upload_folder(path)
+        except Exception as e:
+            messagebox.showerror("Celular", f"Não foi possível salvar a opção:\n{e}", parent=self)
+        self.refresh_autostart()
+
+    def reset_upload_folder(self):
+        try:
+            servidor.set_upload_folder("")
+        except Exception as e:
+            messagebox.showerror("Celular", f"Não foi possível salvar a opção:\n{e}", parent=self)
+        self.refresh_autostart()
 
     def toggle_start_with_app(self):
         try:

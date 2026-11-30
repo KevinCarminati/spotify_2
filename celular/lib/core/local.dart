@@ -75,13 +75,19 @@ List<Playlist> applyChanges(List<Playlist> base, Iterable<Change> changes) {
 /// Dados do próprio celular (arquivo `celular.json` na pasta de dados do app):
 /// - [tracks]/[library]: músicas do celular, na ordem em que entraram;
 /// - [playlists]: só no modo "só celular" (conectado, as playlists vêm do PC + [changes]);
-/// - [changes]: mudanças feitas no celular sobre as playlists do PC, ainda não enviadas.
+/// - [changes]: mudanças feitas no celular sobre as playlists do PC, ainda não enviadas;
+/// - [uploaded]: músicas do celular que o PC já tem (enviadas ou reconhecidas);
+/// - [phoneLyrics]: músicas com letra achada pelo celular (`letras_celular/<id>.lrc`);
+/// - [pendingLyrics]: dessas, as que ainda não foram enviadas ao PC.
 class LocalData {
   final File file;
   Map<String, Track> tracks = {};
   List<String> library = [];
   List<Playlist> playlists = [];
   List<Change> changes = [];
+  Set<String> uploaded = {};
+  Set<String> phoneLyrics = {};
+  Set<String> pendingLyrics = {};
 
   LocalData(this.file);
 
@@ -99,6 +105,10 @@ class LocalData {
           for (final p in (j['playlists'] as List? ?? const [])) Playlist.fromJson(p as Map<String, dynamic>)
         ];
         d.changes = [for (final c in (j['changes'] as List? ?? const [])) Change.fromJson(c as Map<String, dynamic>)];
+        Set<String> ids(String k) => {for (final v in (j[k] as List? ?? const [])) v.toString()};
+        d.uploaded = ids('uploaded');
+        d.phoneLyrics = ids('phone_lyrics');
+        d.pendingLyrics = ids('pending_lyrics');
       }
     } catch (_) {
       // arquivo estragado: guarda uma cópia para análise e começa do zero
@@ -116,6 +126,9 @@ class LocalData {
       'library': library,
       'playlists': [for (final p in playlists) p.toJson()],
       'changes': [for (final c in changes) c.toJson()],
+      'uploaded': uploaded.toList(),
+      'phone_lyrics': phoneLyrics.toList(),
+      'pending_lyrics': pendingLyrics.toList(),
     }), flush: true);
     await tmp.rename(file.path);
   }

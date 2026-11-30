@@ -6,7 +6,8 @@ import 'package:http/http.dart' as http;
 class ApiError implements Exception {
   final String message;
   final bool auth; // senha errada (precisa conectar de novo)
-  const ApiError(this.message, {this.auth = false});
+  final int? status; // código HTTP, quando o PC respondeu
+  const ApiError(this.message, {this.auth = false, this.status});
   @override
   String toString() => message;
 }
@@ -60,14 +61,49 @@ class Api {
     return r.bodyBytes;
   }
 
-  Future<http.Response> _get(Uri u, Duration timeout) async {
+  Future<http.Response> _get(Uri u, Duration timeout) =>
+      _guard(() => _client.get(u, headers: headers).timeout(timeout));
+
+  /// POST/PUT com corpo JSON; devolve o JSON da resposta.
+  Future<dynamic> sendJson(String method, String path, Object body,
+      {Duration timeout = const Duration(seconds: 30)}) async {
+    final r = await _guard(() async {
+      final req = http.Request(method, uri(path))
+        ..headers.addAll({...headers, 'Content-Type': 'application/json'})
+        ..body = jsonEncode(body);
+      return http.Response.fromStream(await _client.send(req).timeout(timeout));
+    });
+    return jsonDecode(utf8.decode(r.bodyBytes));
+  }
+
+  /// PUT de um arquivo (lido aos poucos, sem carregar tudo na memória).
+  Future<dynamic> upload(String path, File f) async {
+    final len = await f.length();
+    // tempo limite generoso: até ~20 KB/s mais 1 minuto
+    final timeout = Duration(seconds: 60 + len ~/ 20000);
+    final r = await _guard(() async {
+      final req = http.StreamedRequest('PUT', uri(path))
+        ..headers.addAll({...headers, 'Content-Type': 'application/octet-stream'})
+        ..contentLength = len;
+      final sending = _client.send(req);
+      await req.sink.addStream(f.openRead());
+      await req.sink.close();
+      return http.Response.fromStream(await sending.timeout(timeout));
+    });
+    return jsonDecode(utf8.decode(r.bodyBytes));
+  }
+
+  /// Faz o pedido e traduz os erros para mensagens.
+  Future<http.Response> _guard(Future<http.Response> Function() send) async {
     http.Response r;
     try {
-      r = await _client.get(u, headers: headers).timeout(timeout);
+      r = await send();
     } on SocketException {
       throw const ApiError('Sem conexão com o PC. O Tailscale está ligado no celular e o '
           'servidor está ligado no PC?');
     } on HttpException catch (e) {
+      throw ApiError('Erro de conexão: ${e.message}');
+    } on http.ClientException catch (e) {
       throw ApiError('Erro de conexão: ${e.message}');
     } on Exception catch (e) {
       if (e.toString().contains('TimeoutException')) {
@@ -76,10 +112,17 @@ class Api {
       throw ApiError('Erro de conexão: $e');
     }
     if (r.statusCode == 401) {
-      throw const ApiError('Senha de acesso inválida. Leia o QR code de novo.', auth: true);
+      throw const ApiError('Senha de acesso inválida. Leia o QR code de novo.', auth: true, status: 401);
     }
-    if (r.statusCode == 404) throw const ApiError('Não encontrado no PC.');
-    if (r.statusCode != 200) throw ApiError('O PC respondeu com erro ${r.statusCode}.');
+    if (r.statusCode == 404) throw const ApiError('Não encontrado no PC.', status: 404);
+    if (r.statusCode != 200) {
+      String? detail;
+      try {
+        final j = jsonDecode(utf8.decode(r.bodyBytes));
+        if (j is Map && j['detail'] is String) detail = j['detail'] as String;
+      } catch (_) {}
+      throw ApiError(detail ?? 'O PC respondeu com erro ${r.statusCode}.', status: r.statusCode);
+    }
     return r;
   }
 

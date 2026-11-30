@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../app.dart';
 import '../core/models.dart';
 import 'lyrics.dart';
+import 'lyrics_search.dart';
 import 'widgets.dart';
 
 void openPlayer(BuildContext context) {
@@ -160,7 +161,14 @@ class PlayerScreen extends StatelessWidget {
                 _Progress(track: t),
                 const _Controls(),
                 const SizedBox(height: 18),
-                if (t.lyrics) LyricsCard(track: t) else const _NoLyricsCard(),
+                // a letra pode ter acabado de ser guardada: usa a versão atual da música
+                ListenableBuilder(
+                  listenable: repo,
+                  builder: (context, _) {
+                    final cur = repo.tracks[t.id] ?? t;
+                    return cur.lyrics ? LyricsCard(track: cur) : _NoLyricsCard(track: cur);
+                  },
+                ),
                 const SizedBox(height: 24),
               ]),
             ),
@@ -291,20 +299,30 @@ class _Controls extends StatelessWidget {
   }
 }
 
-/// Música sem letra: por enquanto a busca é feita no app do PC.
+/// Música sem letra: buscar no LRCLIB pelo celular.
 class _NoLyricsCard extends StatelessWidget {
-  const _NoLyricsCard();
+  final Track track;
+  const _NoLyricsCard({required this.track});
 
   @override
   Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
         decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(10)),
-        child: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Letra', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          SizedBox(height: 8),
-          Text('Esta música ainda não tem letra. Por enquanto, a busca é feita no app do PC '
-              '(painel de letras › Buscar letra); depois ela aparece aqui.',
-              style: TextStyle(color: C.sub, height: 1.35)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Letra', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          const Text('Esta música ainda não tem letra.', style: TextStyle(color: C.sub, height: 1.35)),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: C.fg,
+              side: const BorderSide(color: C.dim),
+              shape: const StadiumBorder(),
+            ),
+            icon: const Icon(Icons.search, size: 20),
+            label: const Text('Buscar letra'),
+            onPressed: () => openLyricsSearch(context, track),
+          ),
         ]),
       );
 }

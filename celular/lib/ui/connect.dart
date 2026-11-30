@@ -48,7 +48,8 @@ class _ConnectScreenState extends State<ConnectScreen> {
       builder: (c) => AlertDialog(
         title: const Text('Usar só no celular?'),
         content: const Text('O app funciona sem o PC: você adiciona as músicas do próprio celular e '
-            'cria as playlists aqui. Conectar a um PC depois (para backup) vem numa próxima versão.'),
+            'cria as playlists aqui. Dá para conectar a um PC depois (Configurações › Conectar a um PC): '
+            'aí as músicas, as playlists e as letras do celular vão para o PC, que fica sendo o backup.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
           TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Usar só no celular')),
@@ -96,7 +97,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
         child: ListView(padding: const EdgeInsets.fromLTRB(28, 48, 28, 28), children: [
           const Center(child: Logo(size: 88)),
           const SizedBox(height: 24),
-          const Text('Conectar ao PC',
+          Text(repo.phoneOnly ? 'Conectar a um PC' : 'Conectar ao PC',
               textAlign: TextAlign.center, style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
           const SizedBox(height: 18),
           const _Step(n: 1, text: 'No PC e no celular, ligue o Tailscale (mesma conta).'),

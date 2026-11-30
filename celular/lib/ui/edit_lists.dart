@@ -2,9 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../app.dart';
 import '../core/models.dart';
+import 'lyrics_search.dart';
 
 // Editar playlists e curtidas no celular. Com o PC conectado, as mudanças ficam guardadas no
-// celular (aplicadas por cima do PC) e vão para o PC na sincronização (etapa 3).
+// celular (aplicadas por cima do PC) e vão para o PC na sincronização (Repo.sync).
 
 /// Pede um nome (nova playlist ou renomear). null se cancelar ou deixar vazio.
 Future<String?> askName(BuildContext context, {required String title, String initial = '', String ok = 'Salvar'}) async {
@@ -96,6 +97,7 @@ Future<void> addToPlaylistSheet(BuildContext context, List<String> ids, {String?
 /// Menu de uma música (⋮ ou tocar e segurar). [inList]: playlist aberta (para "Remover").
 Future<void> showTrackMenu(BuildContext context, Track t, {String? inList}) async {
   final fav = repo.isFavorite(t.id);
+  final hasLyrics = (repo.tracks[t.id] ?? t).lyrics;
   final list = inList == null ? null : repo.playlist(inList);
   final choice = await showModalBottomSheet<String>(
     context: context,
@@ -119,6 +121,12 @@ Future<void> showTrackMenu(BuildContext context, Track t, {String? inList}) asyn
           title: const Text('Adicionar à playlist'),
           onTap: () => Navigator.pop(c, 'playlist'),
         ),
+        if (!hasLyrics)
+          ListTile(
+            leading: const Icon(Icons.lyrics_outlined),
+            title: const Text('Buscar letra'),
+            onTap: () => Navigator.pop(c, 'letra'),
+          ),
         if (list != null && !list.isFavorites)
           ListTile(
             leading: const Icon(Icons.remove_circle_outline),
@@ -135,6 +143,8 @@ Future<void> showTrackMenu(BuildContext context, Track t, {String? inList}) asyn
       await repo.toggleFavorite(t.id);
     case 'playlist':
       await addToPlaylistSheet(context, [t.id]);
+    case 'letra':
+      await openLyricsSearch(context, t);
     case 'remover':
       await repo.removeFromPlaylist(list!.id, [t.id]);
       if (context.mounted) toast(context, 'Removida de "${list.label}".');

@@ -211,6 +211,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     final api = repo.api;
     // já busca a letra, para aparecer na hora ao abrir o player
     if (t.lyrics) unawaited(repo.cache.lyrics(repo.online ? api : null, t));
+    unawaited(repo.autoFindLyrics(t)); // só faz algo com a opção ligada e sem letra
     if (repo.cache.mode == CacheMode.auto && api != null && !repo.cache.has(t)) {
       repo.cache.keepPlayed(api, t);
     }

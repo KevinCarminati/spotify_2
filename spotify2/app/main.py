@@ -147,6 +147,7 @@ class App(SessionMixin, ThemeMixin, LayoutMixin, LibraryMixin, ViewsMixin, Reord
         self.start_taskbar_buttons()
         self.after(100, self.poll_media)
         self.after(250, self.tick)
+        self.after(self.WATCH_MS, self.watch_db)  # mudanças feitas pelo celular
         self.after(200, self.grab_focus)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 

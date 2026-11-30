@@ -26,6 +26,15 @@ class LibraryMixin:
         self.find_moved_files()  # antes de registrar os nomes novos da pasta
         if not self.folder or not os.path.isdir(self.folder):
             return
+        tracks = self.scan_folder()
+        self.library[:] = tracks
+        self.dup_paths, self.dup_map = None, {}
+        widest = max([len(t.old_num) for t in tracks] + [4, len(str(len(tracks)))])
+        self.pad_var.set(widest)
+        self.show_view(LIBRARY)
+
+    def scan_folder(self):
+        """Músicas da pasta da biblioteca, na ordem (número, depois título)."""
         files = [os.path.join(self.folder, f) for f in os.listdir(self.folder)
                  if os.path.splitext(f)[1].lower() in AUDIO_EXTS and not f.startswith(".tmp_")]
         try:
@@ -34,11 +43,20 @@ class LibraryMixin:
             print("Erro ao registrar as músicas no banco:", e)
         tracks = [Track(p) for p in files]
         tracks.sort(key=lambda t: (int(t.old_num) if t.old_num else 10 ** 12, t.title.lower()))
+        return tracks
+
+    def reload_library(self):
+        """Chegaram músicas do celular: atualiza a Biblioteca sem trocar de lista."""
+        if not self.folder or not os.path.isdir(self.folder):
+            return
+        tracks = self.scan_folder()
+        if [t.path for t in tracks] == [t.path for t in self.library]:
+            return
         self.library[:] = tracks
-        self.dup_paths, self.dup_map = None, {}
-        widest = max([len(t.old_num) for t in tracks] + [4, len(str(len(tracks)))])
-        self.pad_var.set(widest)
-        self.show_view(LIBRARY)
+        if self.current_view == LIBRARY:
+            self.refresh_tree()
+        else:
+            self.refresh_side()
 
     def numbering(self):
         try:

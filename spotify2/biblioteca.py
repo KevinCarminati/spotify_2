@@ -18,6 +18,7 @@ mudou desde a última sincronização.
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -30,6 +31,13 @@ DB_FILE = os.path.join(CONFIG_DIR, "biblioteca.db")
 SCHEMA_VERSION = 1
 FAVORITES_ID = "favoritas"
 FP_BYTES = 16384  # tamanho do trecho lido para a impressão digital
+ID_RE = re.compile(r"^[0-9a-f]{16}$")  # formato dos IDs (new_id), também os criados no celular
+NAME_MAX = 120
+CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+# meta: revisão da última mudança nas playlists / músicas novas vindas de fora do app
+# (o app do PC confere esses valores e recarrega quando o celular mexeu em algo)
+LISTS_KEY = "lists_rev"
+UPLOADS_KEY = "uploads_rev"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -102,6 +110,10 @@ class Biblioteca:
         self._saved_lists = None
         self._saved_session = None
         self._saved_folder = None
+        # últimos valores de LISTS_KEY/UPLOADS_KEY vistos por esta conexão
+        self._lists_seen = self.get_meta(LISTS_KEY)
+        self._uploads_seen = self.get_meta(UPLOADS_KEY)
+        self.list_ids = {}  # {nome da playlist: ID} da última leitura (load_lists)
 
     def close(self):
         try:
@@ -266,7 +278,9 @@ class Biblioteca:
     def load_lists(self):
         """(playlists {nome: [caminhos]} na ordem da barra lateral, favoritas [caminhos])."""
         playlists, favorites = {}, []
+        self._lists_seen = self.get_meta(LISTS_KEY)
         lists = self.con.execute("SELECT id, name, kind FROM playlists ORDER BY pos, name").fetchall()
+        self.list_ids = {pl["name"]: pl["id"] for pl in lists if pl["kind"] == "playlist"}
         for pl in lists:
             paths = [r[0] for r in self.con.execute(
                 "SELECT t.path FROM items i JOIN tracks t ON t.id = i.track_id "
@@ -289,6 +303,9 @@ class Biblioteca:
             rev = self._bump()
             self.con.execute("UPDATE playlists SET name = ?, rev = ? WHERE name = ? AND kind = 'playlist'",
                              (new, rev, old))
+            self._lists_written(rev)
+        if old in self.list_ids:
+            self.list_ids[new] = self.list_ids.pop(old)
         if self._saved_lists:
             names, fav = self._saved_lists
             self._saved_lists = ([(new if n == old else n, ps) for n, ps in names], fav)
@@ -326,7 +343,137 @@ class Biblioteca:
                 self.con.execute("INSERT INTO playlists (id, name, kind, pos, rev) "
                                  "VALUES (?, 'Favoritas', 'favorites', -1, ?)", (FAVORITES_ID, rev))
             self._write_items(FAVORITES_ID, favorites, old_items.get(FAVORITES_ID), rev)
+            self._lists_written(rev)
+            self.list_ids = {r["name"]: r["id"] for r in self.con.execute(
+                "SELECT id, name FROM playlists WHERE kind = 'playlist'")}
         self._saved_lists = snap
+
+    def _lists_written(self, rev):
+        """Esta conexão mudou as playlists (dentro da transação)."""
+        self.set_meta(LISTS_KEY, str(rev))
+        self._lists_seen = str(rev)
+
+    def lists_changed(self):
+        """As playlists mudaram por fora (pelo celular, via servidor) desde a última vez que
+        esta conexão as leu ou gravou."""
+        return self.get_meta(LISTS_KEY) != self._lists_seen
+
+    def uploads_changed(self):
+        """Chegaram músicas novas do celular desde a última conferência (e marca como vistas)."""
+        cur = self.get_meta(UPLOADS_KEY)
+        if cur == self._uploads_seen:
+            return False
+        self._uploads_seen = cur
+        return True
+
+    # ------------------------------------------------- mudanças vindas do celular
+    def find_fp(self, size, fp):
+        """ID de uma música (com o arquivo no lugar) com esta impressão digital, ou None."""
+        row = self.con.execute("SELECT id FROM tracks WHERE size = ? AND fp = ? AND missing = 0 "
+                               "LIMIT 1", (size, fp)).fetchone()
+        return row[0] if row else None
+
+    def add_track(self, path, tid):
+        """Registra uma música que chegou do celular, com o ID que ela já tinha lá."""
+        size, fp = fingerprint(path)
+        with self.con:
+            rev = self._bump()
+            self.con.execute(
+                "INSERT INTO tracks (id, path, pkey, size, fp, missing, added, rev) "
+                "VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
+                (tid, os.path.normpath(path), norm(path), size, fp, time.time(), rev))
+            self.set_meta(UPLOADS_KEY, str(rev))
+        return tid
+
+    @staticmethod
+    def clean_name(name):
+        if not isinstance(name, str):
+            return ""
+        return " ".join(CTRL_RE.sub(" ", name).split())[:NAME_MAX]
+
+    def _free_name(self, name, pid):
+        """Nome de playlist que ainda não existe (as playlists do PC são achadas pelo nome)."""
+        taken = {r[0] for r in self.con.execute(
+            "SELECT name FROM playlists WHERE kind = 'playlist' AND id != ?", (pid,))}
+        if name not in taken and not name.startswith("__"):
+            return name
+        n = 1
+        while True:
+            cand = f"{name} (celular)" if n == 1 else f"{name} (celular {n})"
+            if cand not in taken:
+                return cand
+            n += 1
+
+    def _items(self, pid):
+        return [r[0] for r in self.con.execute(
+            "SELECT track_id FROM items WHERE playlist_id = ? ORDER BY pos", (pid,))]
+
+    def _set_items(self, pid, ids, rev):
+        self.con.execute("DELETE FROM items WHERE playlist_id = ?", (pid,))
+        self.con.executemany("INSERT INTO items (playlist_id, pos, track_id) VALUES (?, ?, ?)",
+                             [(pid, i, t) for i, t in enumerate(ids)])
+        self.con.execute("UPDATE playlists SET rev = ? WHERE id = ?", (rev, pid))
+
+    def apply_changes(self, changes):
+        """Aplica as mudanças feitas no celular nas playlists e favoritas, na ordem.
+        Cada uma: {"op": create|rename|delete|add|remove, "list": ID, "name", "tracks"}.
+        É assim que as playlists mudadas dos dois lados se juntam: o que foi adicionado no
+        celular entra (sem repetir), o que foi tirado sai. IDs de música desconhecidos são
+        ignorados. Devolve quantas mudaram algo."""
+        applied = 0
+        with self.con:
+            rev = self._bump()
+            known = {r[0] for r in self.con.execute("SELECT id FROM tracks")}
+            for c in changes:
+                if not isinstance(c, dict):
+                    continue
+                op, pid = c.get("op"), c.get("list")
+                if not isinstance(pid, str) or not (pid == FAVORITES_ID or ID_RE.match(pid)):
+                    continue
+                row = self.con.execute("SELECT kind FROM playlists WHERE id = ?", (pid,)).fetchone()
+                if row is None and pid == FAVORITES_ID and op in ("add", "remove"):
+                    self.con.execute("INSERT INTO playlists (id, name, kind, pos, rev) "
+                                     "VALUES (?, 'Favoritas', 'favorites', -1, ?)", (pid, rev))
+                    row = {"kind": "favorites"}
+                tracks = [t for t in (c.get("tracks") or []) if isinstance(t, str)]
+                if op == "create":
+                    name = self.clean_name(c.get("name")) or "Nova playlist"
+                    if row is None and pid != FAVORITES_ID:
+                        pos = self.con.execute("SELECT COALESCE(MAX(pos), -1) + 1 FROM playlists").fetchone()[0]
+                        self.con.execute("INSERT INTO playlists (id, name, kind, pos, rev) "
+                                         "VALUES (?, ?, 'playlist', ?, ?)",
+                                         (pid, self._free_name(name, pid), pos, rev))
+                        self.con.execute("DELETE FROM deleted WHERE kind = 'playlist' AND id = ?", (pid,))
+                        applied += 1
+                elif row is None:
+                    continue  # playlist apagada no PC: a mudança não tem onde entrar
+                elif op == "rename":
+                    name = self.clean_name(c.get("name"))
+                    if name and row["kind"] == "playlist":
+                        self.con.execute("UPDATE playlists SET name = ?, rev = ? WHERE id = ?",
+                                         (self._free_name(name, pid), rev, pid))
+                        applied += 1
+                elif op == "delete":
+                    if row["kind"] == "playlist":
+                        self.con.execute("DELETE FROM playlists WHERE id = ?", (pid,))
+                        self._mark_deleted("playlist", pid, rev)
+                        applied += 1
+                elif op == "add":
+                    have = self._items(pid)
+                    seen = set(have)
+                    new = [t for t in tracks if t in known and t not in seen and not seen.add(t)]
+                    if new:
+                        self._set_items(pid, have + new, rev)
+                        applied += 1
+                elif op == "remove":
+                    have = self._items(pid)
+                    drop = set(tracks)
+                    if drop & set(have):
+                        self._set_items(pid, [t for t in have if t not in drop], rev)
+                        applied += 1
+            if applied:
+                self.set_meta(LISTS_KEY, str(rev))  # o app do PC vê e recarrega as listas
+        return applied
 
     def _write_items(self, pid, paths, old_keys, rev):
         if old_keys is not None and [norm(p) for p in paths] == old_keys:
