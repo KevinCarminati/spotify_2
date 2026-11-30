@@ -3,6 +3,7 @@ import base64
 import os
 import queue
 import sys
+import threading
 import tkinter as tk
 import tkinter.font as tkfont
 
@@ -141,6 +142,7 @@ class App(SessionMixin, ThemeMixin, LayoutMixin, LibraryMixin, ViewsMixin, Reord
             self.after(300, self.choose_folder)
 
         self.restore_session()
+        threading.Thread(target=self.autostart_server, daemon=True).start()
         self.start_media_keys()
         self.start_taskbar_buttons()
         self.after(100, self.poll_media)
@@ -175,6 +177,10 @@ class App(SessionMixin, ThemeMixin, LayoutMixin, LibraryMixin, ViewsMixin, Reord
             pygame.mixer.quit()
         except Exception:
             pass
+        try:
+            self.stop_server_on_close()
+        except Exception as e:
+            print("Não foi possível desligar o servidor do celular:", e)
         if self.db:
             self.db.close()
         self.destroy()

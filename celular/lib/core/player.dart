@@ -34,6 +34,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   final StreamController<String> errors = StreamController.broadcast();
 
   bool _loaded = false; // a música atual já foi carregada no player
+  bool _stopped = false; // encerrado (notificação removida): o sistema vê "parado"
   Duration _pendingPos = Duration.zero; // tempo de onde continuar (sessão restaurada)
   int _loadGen = 0;
   Timer? _saveTimer;
@@ -105,7 +106,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
               ProcessingState.ready: AudioProcessingState.ready,
               ProcessingState.completed: AudioProcessingState.completed,
             }[player.processingState]!
-          : (currentTrack != null ? AudioProcessingState.ready : AudioProcessingState.idle),
+          : (currentTrack != null && !_stopped ? AudioProcessingState.ready : AudioProcessingState.idle),
       playing: player.playing,
       updatePosition: position,
       bufferedPosition: player.bufferedPosition,
@@ -189,6 +190,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     _loadCover(t, gen);
     try {
       _loaded = true;
+      _stopped = false;
       final src = _source(t);
       Log.write('carregar ${t.id} (${src.runtimeType}, em ${at?.inSeconds ?? 0} s, play=$play)');
       await player.setAudioSource(src, initialPosition: at);
@@ -260,6 +262,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   @override
   Future<void> play() async {
     if (currentTrack == null) return;
+    _stopped = false;
     if (!_loaded) {
       await _load(true, _pendingPos);
     } else {
@@ -352,10 +355,14 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
 
   @override
   Future<void> stop() async {
+    Log.write('encerrar (notificação removida ou app fechado em pausa)');
     saveSession();
+    // guarda o tempo para continuar dali ao tocar de novo
+    if (_loaded) _pendingPos = player.position;
+    _stopped = true;
     await player.stop();
     _loaded = false;
-    await super.stop();
+    await super.stop(); // processingState idle: o audio_service encerra o serviço e a notificação
   }
 
   @override

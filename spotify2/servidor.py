@@ -160,27 +160,86 @@ def status():
     """{"running": bool, "url": ..., "error": ...} para mostrar nas Configurações."""
     st = read_state()
     if st.get("pid") and pid_alive(st["pid"]):
-        return {"running": True, "url": st.get("url"), "pid": st["pid"]}
+        return {"running": True, "url": st.get("url"), "pid": st["pid"],
+                "waiting": bool(st.get("waiting"))}
     return {"running": False, "error": st.get("error")}
+
+
+def server_command(*extra):
+    """Comando (lista) e pasta para ligar o servidor sem janela."""
+    if getattr(sys, "frozen", False):  # .exe do PyInstaller
+        return [sys.executable, "--servidor", *extra], os.path.dirname(sys.executable)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    return [pyw if os.path.isfile(pyw) else sys.executable,
+            os.path.join(root, "organizador_musicas.py"), "--servidor", *extra], root
 
 
 def start_process():
     """Liga o servidor num processo separado, sem janela, que continua com o app fechado."""
-    if getattr(sys, "frozen", False):  # .exe do PyInstaller
-        cmd = [sys.executable, "--servidor"]
-        cwd = os.path.dirname(sys.executable)
-    else:
-        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-        cmd = [pyw if os.path.isfile(pyw) else sys.executable,
-               os.path.join(root, "organizador_musicas.py"), "--servidor"]
-        cwd = root
+    cmd, cwd = server_command()
     flags = 0
     for name in ("CREATE_NO_WINDOW", "DETACHED_PROCESS", "CREATE_NEW_PROCESS_GROUP"):
         flags |= getattr(subprocess, name, 0)
     return subprocess.Popen(cmd, cwd=cwd, creationflags=flags, close_fds=True,
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)
+
+
+# ------------------------------------------- ligar sozinho (app / Windows)
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_NAME = f"{APP_NAME} - servidor do celular"
+
+
+def start_with_app():
+    """Opção "Ligar ao abrir o app" (ligada por padrão)."""
+    return load_conf().get("start_with_app", True) is not False
+
+
+def set_start_with_app(on):
+    conf = load_conf()
+    conf["start_with_app"] = bool(on)
+    save_conf(conf)
+
+
+def windows_startup():
+    """True se o servidor está na lista de programas que iniciam com o Windows."""
+    if os.name != "nt":
+        return False
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            winreg.QueryValueEx(k, RUN_NAME)
+        return True
+    except OSError:
+        return False
+
+
+def set_windows_startup(on):
+    """Coloca ou tira o servidor da inicialização do Windows (chave Run do usuário, sem
+    precisar de administrador; aparece em Gerenciador de Tarefas > Aplicativos de
+    inicialização)."""
+    import winreg
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+        if on:
+            cmd, _ = server_command("--ao-iniciar")
+            winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, subprocess.list2cmdline(cmd))
+        else:
+            with contextlib.suppress(FileNotFoundError):
+                winreg.DeleteValue(k, RUN_NAME)
+
+
+def autostart():
+    """Chamado ao abrir o app: liga o servidor se a opção estiver ligada e atualiza o
+    caminho da inicialização do Windows (caso o app tenha mudado de pasta). Devolve True
+    se ligou o servidor (aí o app o desliga ao fechar)."""
+    with contextlib.suppress(OSError):
+        if windows_startup():
+            set_windows_startup(True)
+    if start_with_app() and not status()["running"]:
+        start_process()
+        return True
+    return False
 
 
 def stop_process():
@@ -462,6 +521,8 @@ def main(argv=None):
     ap.add_argument("--servidor", action="store_true")
     ap.add_argument("--host", help="IP onde escutar (padrão: o IP do Tailscale)")
     ap.add_argument("--port", type=int)
+    ap.add_argument("--ao-iniciar", action="store_true",
+                    help="ligado pelo Windows ao entrar: espera o Tailscale ficar pronto")
     args = ap.parse_args(argv)
     setup_logging()
 
@@ -471,6 +532,15 @@ def main(argv=None):
         return 0
     conf = load_conf()
     host = args.host or tailscale_ip()
+    if not host and args.ao_iniciar:
+        # ao entrar no Windows o Tailscale pode demorar: espera até 3 min (o PID fica no
+        # estado, para o app não ligar um segundo servidor enquanto isso)
+        write_state(pid=os.getpid(), waiting=True, time=time.time())
+        log.info("esperando o Tailscale")
+        end = time.monotonic() + 180
+        while not host and time.monotonic() < end:
+            time.sleep(5)
+            host = tailscale_ip()
     if not host:
         msg = "Tailscale não encontrado: instale e entre na sua conta para ligar o servidor."
         log.error(msg)

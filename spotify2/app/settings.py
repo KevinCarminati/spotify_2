@@ -22,6 +22,7 @@ class SettingsMixin:
         self.settings_open = False
         self.srv_job = None
         self.srv_show_token = False
+        self.srv_by_app = False  # o servidor ligou sozinho ao abrir o app: desliga ao fechar
         pan = self.reg(tk.Frame(body), bg="bg")
         self.settings_panel = pan
         top = self.reg(tk.Frame(pan), bg="bg")
@@ -52,6 +53,10 @@ class SettingsMixin:
         self.srv_lbl = self.settings_row(card, "Servidor", "",
                                          ("Ligar", "play", self.toggle_server))
         self.srv_btn = self.srv_lbl.btns[0]
+        self.srv_app_lbl = self.settings_row(card, "Ligar ao abrir o app", "",
+                                             ("Desativar", "close", self.toggle_start_with_app))
+        self.srv_win_lbl = self.settings_row(card, "Iniciar com o Windows", "",
+                                             ("Ativar", "check", self.toggle_windows_startup))
         self.srv_url_lbl = self.settings_row(card, "Endereço", "",
                                              ("Copiar", "duplicate", self.copy_server_url))
         self.srv_url_btn = self.srv_url_lbl.btns[0]
@@ -69,8 +74,8 @@ class SettingsMixin:
                   "celular, entre com a mesma conta e ligue o servidor. No celular, com o "
                   "Tailscale ligado, conecte o app pelo QR code (ou abra o endereço acima no "
                   "navegador e digite a senha). "
-                  "O servidor continua ligado com o app fechado (o PC precisa ficar ligado e "
-                  "sem suspender). Só aparelhos da sua conta do Tailscale chegam até ele.")
+                  "Ligado pelo botão ou com o Windows, o servidor continua ligado com o app "
+                  "fechado (o PC precisa ficar ligado e sem suspender). Só aparelhos da sua conta do Tailscale chegam até ele.")
 
     # ------------------------------------------------------------- blocos
     def settings_scroll_area(self, pan):
@@ -217,7 +222,11 @@ class SettingsMixin:
     def refresh_server(self):
         st = servidor.status()
         self.srv_state = st
-        if st["running"]:
+        if st["running"] and st.get("waiting"):
+            self.srv_lbl.config(text="Esperando o Tailscale ficar pronto…")
+            self.srv_btn.set("Desligar", "close")
+            self.srv_url_lbl.config(text="Aparece aqui quando o servidor estiver ligado.")
+        elif st["running"]:
             self.srv_lbl.config(text=f"Ligado (PID {st['pid']}).")
             self.srv_btn.set("Desligar", "close")
             self.srv_url_lbl.config(text=st.get("url") or "—")
@@ -230,8 +239,54 @@ class SettingsMixin:
         except Exception as e:
             token = f"erro: {e}"
         self.srv_tok_lbl.config(text=token if self.srv_show_token else HIDDEN_TOKEN)
+        self.refresh_autostart()
+
+    def refresh_autostart(self):
+        try:
+            on_app = servidor.start_with_app()
+        except Exception:
+            on_app = False
+        self.srv_app_lbl.config(text=(
+            "Ativado: ao abrir este app, o servidor liga sozinho (se já não estiver ligado) e "
+            "desliga ao fechar o app."
+            if on_app else "Desativado: ligue o servidor pelo botão acima."))
+        self.srv_app_lbl.btns[0].set(*(("Desativar", "close") if on_app else ("Ativar", "check")))
+        on_win = servidor.windows_startup()
+        self.srv_win_lbl.config(text=(
+            "Ativado: o servidor liga ao entrar no Windows, mesmo sem abrir o app."
+            if on_win else "Desativado: o servidor só liga pelo app."))
+        self.srv_win_lbl.btns[0].set(*(("Desativar", "close") if on_win else ("Ativar", "check")))
+
+    def toggle_start_with_app(self):
+        try:
+            servidor.set_start_with_app(not servidor.start_with_app())
+        except Exception as e:
+            messagebox.showerror("Servidor", f"Não foi possível salvar a opção:\n{e}", parent=self)
+        self.refresh_autostart()
+
+    def toggle_windows_startup(self):
+        try:
+            servidor.set_windows_startup(not servidor.windows_startup())
+        except Exception as e:
+            messagebox.showerror("Servidor", f"Não foi possível mudar a inicialização:\n{e}",
+                                 parent=self)
+        self.refresh_autostart()
+
+    def autostart_server(self):
+        """Ao abrir o app (numa thread): liga o servidor se a opção estiver ativada."""
+        try:
+            self.srv_by_app = servidor.autostart()
+        except Exception as e:
+            print("Não foi possível ligar o servidor do celular:", e)
+
+    def stop_server_on_close(self):
+        """Ao fechar o app: desliga o servidor só se ele ligou sozinho ao abrir o app
+        (ligado pelo botão ou com o Windows, continua ligado)."""
+        if self.srv_by_app and servidor.status()["running"]:
+            servidor.stop_process()
 
     def toggle_server(self):
+        self.srv_by_app = False  # ligado/desligado pelo botão: continua ligado ao fechar o app
         if servidor.status()["running"]:
             err = servidor.stop_process()
             if err:

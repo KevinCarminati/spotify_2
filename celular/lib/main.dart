@@ -35,7 +35,10 @@ Future<void> main() async {
       androidNotificationChannelId: 'local.spotify2.celular.audio',
       androidNotificationChannelName: 'Música tocando',
       androidNotificationIcon: 'drawable/ic_stat_logo',
-      androidNotificationOngoing: true,
+      // tocando: a notificação fica fixa (serviço em primeiro plano); em pausa dá para
+      // arrastar para o lado, o que encerra o player (onNotificationDeleted → stop).
+      // Com "ongoing" ligado ela nunca saía, nem em pausa.
+      androidNotificationOngoing: false,
       androidStopForegroundOnPause: true,
     ),
   );
