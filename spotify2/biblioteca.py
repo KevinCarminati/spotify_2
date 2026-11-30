@@ -91,6 +91,32 @@ def fingerprint(path):
         return None, None
 
 
+def to_recycle_bin(paths):
+    """Manda arquivos para a Lixeira (Windows). Falha -> OSError, e o que não foi movido
+    continua no lugar. Com SPOTIFY2_SEM_LIXEIRA=1 (testes), apaga direto."""
+    paths = [os.path.abspath(p) for p in paths]
+    if os.name != "nt" or os.environ.get("SPOTIFY2_SEM_LIXEIRA") == "1":
+        for p in paths:
+            os.remove(p)
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    class SHFileOpStruct(ctypes.Structure):
+        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", wintypes.LPCWSTR),
+                    ("pTo", wintypes.LPCWSTR), ("fFlags", ctypes.c_ushort),
+                    ("fAnyOperationsAborted", wintypes.BOOL), ("hNameMappings", ctypes.c_void_p),
+                    ("lpszProgressTitle", wintypes.LPCWSTR)]
+
+    # FO_DELETE + FOF_ALLOWUNDO (Lixeira) | NOCONFIRMATION | SILENT | NOERRORUI
+    op = SHFileOpStruct(None, 3, "\0".join(paths) + "\0", None, 0x40 | 0x10 | 0x4 | 0x400, False, None, None)
+    rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+    left = [p for p in paths if os.path.exists(p)]
+    if rc or op.fAnyOperationsAborted or left:
+        raise OSError(f"não foi possível mandar para a Lixeira (código {rc}): "
+                      f"{', '.join(os.path.basename(p) for p in left)}")
+
+
 class Biblioteca:
     """Acesso ao banco. Uma instância por processo/thread (o sqlite3 não compartilha a
     conexão entre threads)."""
@@ -451,6 +477,49 @@ class Biblioteca:
                 (tid, os.path.normpath(path), norm(path), size, fp, time.time(), rev))
             self.set_meta(UPLOADS_KEY, str(rev))
         return tid
+
+    def restore_track(self, tid, path):
+        """Uma música que tinha sumido do PC (apagada) voltou pelo celular, com o mesmo ID:
+        continua nas mesmas playlists."""
+        size, fp = fingerprint(path)
+        with self.con:
+            rev = self._bump()
+            self.con.execute("UPDATE tracks SET path = ?, pkey = ?, size = ?, fp = ?, missing = 0, rev = ? "
+                             "WHERE id = ?", (os.path.normpath(path), norm(path), size, fp, rev, tid))
+            self.set_meta(UPLOADS_KEY, str(rev))
+            self.set_meta(LISTS_KEY, str(rev))  # o app do PC relê os caminhos das listas
+        return tid
+
+    def path_taken(self, path, except_id=None):
+        """Outra música do banco já usa este caminho."""
+        return self.con.execute("SELECT 1 FROM tracks WHERE pkey = ? AND id != ?",
+                                (norm(path), except_id or "")).fetchone() is not None
+
+    def erased_ids(self):
+        """Músicas apagadas de propósito ("Apagar dos dois lados"): o celular apaga também."""
+        return [r[0] for r in self.con.execute("SELECT id FROM deleted WHERE kind = 'erased'")]
+
+    def erase_track(self, tid):
+        """"Apagar dos dois lados": a música, a letra e as traduções vão para a Lixeira do
+        Windows (dá para recuperar), e a música sai do banco e de todas as playlists.
+        Devolve False se ela não existia. Erro ao mover os arquivos -> OSError (nada muda)."""
+        from . import lrc
+        row = self.track(tid)
+        if row is None:
+            return False
+        files = [p for p in [row["path"], *lrc.companion_paths(row["path"])] if os.path.exists(p)]
+        if files:
+            to_recycle_bin(files)
+        with self.con:
+            rev = self._bump()
+            for (pid,) in self.con.execute("SELECT DISTINCT playlist_id FROM items WHERE track_id = ?",
+                                           (tid,)).fetchall():
+                self._set_items(pid, [t for t in self._items(pid) if t != tid], rev)
+            self.con.execute("DELETE FROM tracks WHERE id = ?", (tid,))
+            self._mark_deleted("erased", tid, rev)
+            self.set_meta(UPLOADS_KEY, str(rev))
+            self.set_meta(LISTS_KEY, str(rev))
+        return True
 
     @staticmethod
     def clean_name(name):

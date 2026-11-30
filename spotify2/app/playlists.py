@@ -2,6 +2,8 @@
 import os
 from tkinter import filedialog, messagebox, simpledialog
 
+import pygame
+
 from ..constants import DUPLICATES, FAVORITES, LIBRARY
 from ..track import Track
 from ..utils import norm
@@ -208,7 +210,54 @@ class PlaylistsMixin:
         menu.add_cascade(label="Adicionar à playlist", menu=self.build_add_menu(menu))
         if self.current_view not in (LIBRARY, DUPLICATES):
             menu.add_command(label="Remover da playlist", command=self.remove_from_playlist)
+        menu.add_separator()
+        menu.add_command(label="Apagar dos dois lados (PC e celular)…", command=self.erase_selected)
         menu.tk_popup(e.x_root, e.y_root)
+
+    def erase_selected(self):
+        """Apaga as músicas selecionadas no PC e no celular: os arquivos (e as letras) vão
+        para a Lixeira do Windows e elas saem de todas as playlists. Sem isso, a sincronização
+        devolveria a música do celular para o PC."""
+        tracks = [self.items[i] for i in self.selected_indices() if i < len(self.items)]
+        if not tracks:
+            messagebox.showinfo("Apagar", "Selecione uma ou mais músicas primeiro.")
+            return
+        what = f"“{tracks[0].song}”" if len(tracks) == 1 else f"{len(tracks)} músicas"
+        if not messagebox.askyesno(
+                "Apagar dos dois lados",
+                f"Apagar {what} do PC e do celular?\n\n"
+                "Os arquivos (e as letras) vão para a Lixeira do Windows e as músicas saem de "
+                "todas as playlists e das favoritas. No celular, elas são apagadas na próxima "
+                "sincronização.", icon="warning", default="no", parent=self):
+            return
+        keys = {norm(t.path) for t in tracks}
+        if self.playing_path in keys:  # o Windows não deixa mover um arquivo aberto
+            self.stop()
+            try:
+                pygame.mixer.music.unload()
+            except Exception:
+                pass
+        self.save_config()  # o que estava pendente nas listas vai antes
+        failed = []
+        for t in tracks:
+            try:
+                tid = self.db.register([t.path])[norm(t.path)]
+                self.db.erase_track(tid)
+            except Exception as e:
+                failed.append(f"{os.path.basename(t.path)}: {e}")
+                keys.discard(norm(t.path))
+        cur = self.queue[self.qi] if 0 <= self.qi < len(self.queue) else None
+        self.queue = [p for p in self.queue if norm(p) not in keys]
+        self.qi = next((i for i, p in enumerate(self.queue) if cur and norm(p) == norm(cur)), -1)
+        if self.dup_paths is not None:
+            self.dup_paths = [p for p in self.dup_paths if norm(p) not in keys]
+        self.reload_lists()
+        self.db.uploads_changed()  # já tratado aqui
+        self.reload_library()
+        if self.current_view == DUPLICATES:
+            self.show_view(DUPLICATES)
+        if failed:
+            messagebox.showerror("Apagar", "Não foi possível apagar:\n" + "\n".join(failed[:10]), parent=self)
 
     def toggle_favorite(self):
         idx = self.selected_indices()

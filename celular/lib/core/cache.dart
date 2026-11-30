@@ -458,6 +458,18 @@ class Cache extends ChangeNotifier {
     _lyrMem.remove(id);
   }
 
+  /// Apaga tudo o que o celular guarda de uma música (áudio do app, capa, letras). O arquivo
+  /// de uma pasta vigiada ([Track.path]) não é tocado aqui.
+  Future<void> deleteAll(Track t) async {
+    for (final f in [ownFile(t), cacheFile(t), coverFile(t.id), lyricsFile(t.id), phoneLyricsFile(t.id)]) {
+      try {
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
+    }
+    _lyrMem.remove(t.id);
+    _lastPlayed.remove(t.id);
+  }
+
   /// Uma música mudou de ID (o PC já tinha a mesma música com outro ID).
   Future<void> renameId(String from, String to) async {
     for (final (a, b) in [

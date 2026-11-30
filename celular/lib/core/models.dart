@@ -10,6 +10,10 @@ class Track {
   final double? duration; // segundos
   final bool cover;
   final bool missing;
+
+  /// O app do PC procurou e não achou o arquivo (apagado no PC, não só renomeado). O
+  /// celular devolve a música ao PC se tiver o arquivo.
+  final bool gone;
   final bool lyrics;
   final List<String> translations;
 
@@ -35,6 +39,7 @@ class Track {
     this.duration,
     this.cover = false,
     this.missing = false,
+    this.gone = false,
     this.lyrics = false,
     this.translations = const [],
     this.own = false,
@@ -46,6 +51,7 @@ class Track {
   Track copyWith({
     String? id,
     double? duration,
+    bool? missing,
     bool? own,
     bool? lyrics,
     List<String>? translations,
@@ -62,7 +68,8 @@ class Track {
         size: size,
         duration: duration ?? this.duration,
         cover: cover,
-        missing: missing,
+        missing: missing ?? this.missing,
+        gone: gone,
         lyrics: lyrics ?? this.lyrics,
         translations: translations ?? this.translations,
         own: own ?? this.own,
@@ -81,6 +88,7 @@ class Track {
         duration: (j['duration'] as num?)?.toDouble(),
         cover: j['cover'] == true,
         missing: j['missing'] == true,
+        gone: j['gone'] == true,
         lyrics: j['lyrics'] == true,
         translations: [for (final t in (j['translations'] as List? ?? const [])) t.toString()],
         own: j['own'] == true,
@@ -99,6 +107,7 @@ class Track {
         'duration': duration,
         'cover': cover,
         'missing': missing,
+        if (gone) 'gone': true,
         'lyrics': lyrics,
         'translations': translations,
         if (own) 'own': true,

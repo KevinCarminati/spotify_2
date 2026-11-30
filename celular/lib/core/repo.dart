@@ -130,8 +130,14 @@ class Repo extends ChangeNotifier {
       tracks = {..._pcTracks};
       local.tracks.forEach((id, t) {
         final pc = _pcTracks[id];
-        tracks[id] = pc == null ? t : pc.copyWith(own: t.own, path: t.path, fpSize: t.fpSize, fpHash: t.fpHash);
+        tracks[id] = pc == null
+            ? t
+            : pc.copyWith(own: t.own, path: t.path, fpSize: t.fpSize, fpHash: t.fpHash, missing: t.missing);
       });
+    }
+    // apagadas no celular, esperando para apagar no PC: somem já
+    for (final id in local.pendingErase) {
+      tracks.remove(id);
     }
     for (final id in local.phoneLyrics) {
       final t = tracks[id];
@@ -140,11 +146,18 @@ class Repo extends ChangeNotifier {
     if (phoneOnly) {
       library = [...local.library];
       playlists = [...local.playlists];
-      return;
+    } else {
+      final seen = <String>{};
+      library = [for (final id in [..._pcLibrary, ...local.library]) if (seen.add(id)) id];
+      playlists = applyChanges(_pcPlaylists, local.changes);
     }
-    final seen = <String>{};
-    library = [for (final id in [..._pcLibrary, ...local.library]) if (seen.add(id)) id];
-    playlists = applyChanges(_pcPlaylists, local.changes);
+    final drop = local.pendingErase;
+    if (drop.isNotEmpty) {
+      library = [for (final id in library) if (!drop.contains(id)) id];
+      playlists = [
+        for (final p in playlists) p.copyWith(tracks: [for (final id in p.tracks) if (!drop.contains(id)) id])
+      ];
+    }
   }
 
   // -------------------------------------------------------------- conexão
@@ -307,6 +320,8 @@ class Repo extends ChangeNotifier {
     final info = res[4];
     apiVersion = info is Map ? ((info['api'] as num?)?.toInt() ?? 1) : 1;
     syncedAt = nowSec();
+    final erased = res[0] is Map ? (res[0]['erased'] as List? ?? const []) : const [];
+    await _reconcile({for (final id in erased) id.toString()});
     _rebuild();
     await _saveSnapshot();
   }
@@ -477,6 +492,8 @@ class Repo extends ChangeNotifier {
             res.moved++;
           } else if (_sameFile(size, hash) != null) {
             res.repeated++;
+          } else if (local.hidden.contains('$size:$hash')) {
+            // apagada com "Apagar dos dois lados", mas o Android não deixou apagar o arquivo
           } else if (!await looksLikeAudio(f, extOf(f.path))) {
             res.failed++;
             Log.write('não é música (assinatura do arquivo): ${f.path}');
@@ -582,7 +599,8 @@ class Repo extends ChangeNotifier {
       ];
   int get pendingChanges => local.changes.length;
   int get pendingLyrics => local.pendingLyrics.length;
-  bool get hasPending => toUpload.isNotEmpty || local.changes.isNotEmpty || local.pendingLyrics.isNotEmpty;
+  bool get hasPending =>
+      toUpload.isNotEmpty || local.changes.isNotEmpty || local.pendingLyrics.isNotEmpty || local.pendingErase.isNotEmpty;
   bool get syncBusy => _syncing || (_syncTimer?.isActive ?? false);
 
   /// Sincroniza daqui a pouco (depois de uma mudança; várias seguidas viram uma só).
@@ -638,6 +656,7 @@ class Repo extends ChangeNotifier {
   /// Devolve true se mudou algo no PC.
   Future<bool> _push(Api a) async {
     var sent = false;
+    if (apiVersion >= 3) sent |= await _pushErase(a);
     final todo = toUpload;
     if (todo.isNotEmpty) sent |= await _uploadTracks(a, todo);
     sent |= await _pushLyrics(a);
@@ -803,6 +822,109 @@ class Repo extends ChangeNotifier {
     _rebuild();
     Log.write('${batch.length} mudanças de playlists enviadas ao PC');
     return true;
+  }
+
+  // ------------------------------------------------ apagar e devolver
+  /// Confere o que mudou no PC (a cada leitura):
+  /// - [erased]: apagadas no PC com "Apagar dos dois lados" -> apaga no celular também;
+  /// - músicas que sumiram do PC ([Track.gone]): se o celular tem o arquivo, ela volta para o
+  ///   PC na sincronização (as do celular são reenviadas; as do PC guardadas no celular
+  ///   passam a ser do celular). Para uma música sumir de vez, só "Apagar dos dois lados".
+  Future<void> _reconcile(Set<String> erased) async {
+    var changed = false;
+    for (final id in erased) {
+      local.pendingErase.remove(id);
+      final t = local.tracks[id] ?? _pcTracks[id];
+      if (local.tracks.containsKey(id) || (t != null && cache.has(t))) {
+        await _eraseLocal(t!);
+        changed = true;
+      }
+    }
+    if (apiVersion >= 3) {
+      for (final t in _pcTracks.values) {
+        if (!t.gone || local.pendingErase.contains(t.id)) continue;
+        if (local.tracks.containsKey(t.id)) {
+          if (local.uploaded.remove(t.id)) changed = true; // (b) manda de novo
+          continue;
+        }
+        final f = cache.cacheFile(t);
+        if (!await f.exists()) continue;
+        // (a) a cópia guardada vira música do celular (e volta para o PC)
+        try {
+          final own = t.copyWith(own: true, missing: false);
+          await f.rename(cache.ownFile(own).path);
+          final (size, hash) = await fingerprint(cache.ownFile(own));
+          local.tracks[t.id] = own.copyWith(fpSize: size, fpHash: hash);
+          if (!local.library.contains(t.id)) local.library.add(t.id);
+          changed = true;
+          Log.write('música ${t.id} sumiu do PC: fica no celular e volta para o PC');
+        } catch (e) {
+          Log.write('falha ao guardar ${t.id}, que sumiu do PC', e);
+        }
+      }
+    }
+    if (changed) await local.save();
+  }
+
+  /// Tira a música do celular: arquivos, biblioteca, playlists do celular e pendências.
+  /// Devolve false se o arquivo da pasta vigiada não pôde ser apagado (aí ele fica
+  /// escondido: a pasta vigiada não o traz de volta).
+  Future<bool> _eraseLocal(Track t) async {
+    final id = t.id;
+    var fileGone = true;
+    final mine = local.tracks.remove(id);
+    final path = mine?.path ?? t.path;
+    if (path != null) {
+      final f = File(path);
+      if (await f.exists()) {
+        final (size, hash) = await fingerprint(f);
+        try {
+          await f.delete();
+        } catch (_) {
+          fileGone = false;
+          local.hidden.add('$size:$hash');
+        }
+      }
+    }
+    await cache.deleteAll(mine ?? t);
+    local.library.remove(id);
+    local.playlists = [
+      for (final p in local.playlists) p.copyWith(tracks: [for (final x in p.tracks) if (x != id) x])
+    ];
+    for (final set in [local.uploaded, local.refused, local.phoneLyrics, local.pendingLyrics]) {
+      set.remove(id);
+    }
+    return fileGone;
+  }
+
+  /// "Apagar dos dois lados": apaga no celular agora e no PC na sincronização (lá, a música
+  /// e a letra vão para a Lixeira). Devolve false se o arquivo da pasta vigiada não pôde ser
+  /// apagado (o Android pode não deixar).
+  Future<bool> eraseEverywhere(Track t) async {
+    final onPc = _pcTracks.containsKey(t.id) || local.uploaded.contains(t.id);
+    final ok = await _eraseLocal(t);
+    if (onPc) local.pendingErase.add(t.id);
+    await local.save();
+    _rebuild();
+    notifyListeners();
+    _scheduleSync();
+    Log.write('apagada dos dois lados: ${t.id}${onPc ? ' (falta no PC)' : ''}');
+    return ok;
+  }
+
+  Future<bool> _pushErase(Api a) async {
+    var sent = false;
+    for (final id in [...local.pendingErase]) {
+      try {
+        await a.sendJson('DELETE', '/api/tracks/${Uri.encodeComponent(id)}', const {});
+      } on ApiError catch (e) {
+        if (e.status != 404 && e.status != 400) rethrow; // 409: o PC não conseguiu (tenta depois)
+      }
+      local.pendingErase.remove(id);
+      await local.save();
+      sent = true;
+    }
+    return sent;
   }
 
   // ------------------------------------------------------------- letras

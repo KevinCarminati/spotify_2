@@ -24,6 +24,17 @@ class FakePaths extends PathProviderPlatform with MockPlatformInterfaceMixin {
 const python = '../.venv/Scripts/python.exe';
 const port = 8797;
 
+/// Ambiente do "PC" de teste (perfil próprio; apagar não usa a Lixeira de verdade).
+Map<String, String> pcEnv(Map<String, dynamic> pc) =>
+    {'USERPROFILE': pc['profile'] as String, 'HOME': pc['profile'] as String, 'SPOTIFY2_SEM_LIXEIRA': '1'};
+
+/// Roda Python no "PC" de teste (como o app do PC faria).
+Future<void> onPc(Map<String, dynamic> pc, String code) async {
+  final r = await Process.run(python, ['-c', 'import sys; sys.path.insert(0, ".")\n$code'],
+      workingDirectory: '..', environment: pcEnv(pc));
+  expect(r.exitCode, 0, reason: r.stderr.toString());
+}
+
 Future<void> waitSync(Repo r) async {
   for (var i = 0; i < 150 && (r.syncBusy || r.loading); i++) {
     await Future<void>.delayed(const Duration(milliseconds: 200));
@@ -91,7 +102,7 @@ void main() {
       pc = jsonDecode(prep.stdout.toString().trim().split('\n').last) as Map<String, dynamic>;
       server = await Process.start(
           python, ['organizador_musicas.py', '--servidor', '--host', '127.0.0.1', '--port', '$port'],
-          workingDirectory: '..', environment: {'USERPROFILE': pc['profile'], 'HOME': pc['profile']});
+          workingDirectory: '..', environment: pcEnv(pc));
       check = Api('http://127.0.0.1:$port', pc['token'] as String);
       for (var i = 0; i < 80; i++) {
         try {
@@ -185,6 +196,67 @@ void main() {
       expect(again.hasPending, isFalse);
       expect(again.playlist(pl)!.tracks, [fresh]);
       expect(again.tracks[fresh]!.own, isTrue);
+
+      // ---- (b) música do celular apagada no PC (pelo Explorer): volta para o PC
+      final lib = pc['lib'] as String;
+      final freshPc = File('$lib/Artista Novo - Só no celular.mp3');
+      freshPc.deleteSync();
+      File('$lib/Artista Novo - Só no celular.lrc').deleteSync();
+      await onPc(pc, 'from spotify2.biblioteca import Biblioteca; Biblioteca().relocate_missing()');
+      await repo.refresh();
+      await waitSync(repo);
+      expect(freshPc.existsSync(), isTrue, reason: 'reenviada com o mesmo nome');
+      expect(repo.local.uploaded.contains(fresh), isTrue);
+      var pcNow = {for (final t in (await check.getJson('/api/tracks'))['tracks'] as List) t['id']: t};
+      expect(pcNow[fresh]!['gone'], isFalse);
+      expect(pcNow[fresh]!['missing'], isFalse);
+
+      // ---- (a) música do PC guardada no celular e apagada no PC: fica no celular e volta
+      final onlyPc = repo.library.firstWhere((id) => id != fresh && id != sameNow);
+      final t0 = repo.tracks[onlyPc]!;
+      await repo.api!.download(repo.api!.audioUri(onlyPc), repo.cache.cacheFile(t0));
+      final pcFile = File((await Process.run(python, ['-c',
+              'import sys; sys.path.insert(0, "."); from spotify2.biblioteca import Biblioteca; print(Biblioteca().path_of("$onlyPc"))'],
+              workingDirectory: '..', environment: pcEnv(pc)))
+          .stdout
+          .toString()
+          .trim());
+      pcFile.deleteSync();
+      await onPc(pc, 'from spotify2.biblioteca import Biblioteca; Biblioteca().relocate_missing()');
+      await repo.refresh();
+      await waitSync(repo);
+      expect(repo.local.tracks[onlyPc]?.own, isTrue, reason: 'virou música do celular');
+      expect(repo.cache.ownFile(repo.local.tracks[onlyPc]!).existsSync(), isTrue);
+      expect(repo.local.uploaded.contains(onlyPc), isTrue);
+      pcNow = {for (final t in (await check.getJson('/api/tracks'))['tracks'] as List) t['id']: t};
+      expect(pcNow[onlyPc]!['missing'], isFalse, reason: 'voltou para o PC com o mesmo ID');
+      final doPc = ((await check.getJson('/api/playlists'))['playlists'] as List).firstWhere((p) => p['name'] == 'Do PC');
+      expect(doPc['tracks'], contains(onlyPc));
+
+      // ---- apagar dos dois lados pelo celular
+      final freshTrack = repo.tracks[fresh]!;
+      expect(await repo.eraseEverywhere(freshTrack), isTrue);
+      expect(repo.tracks.containsKey(fresh), isFalse);
+      expect(repo.cache.ownFile(freshTrack).existsSync(), isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await waitSync(repo);
+      expect(repo.local.pendingErase, isEmpty);
+      expect(freshPc.existsSync(), isFalse, reason: 'apagada no PC');
+      final after = await check.getJson('/api/tracks');
+      expect(after['erased'], contains(fresh));
+      expect(repo.tracks.containsKey(fresh), isFalse);
+      expect(repo.playlist(pl)!.tracks, isNot(contains(fresh)));
+
+      // ---- apagar dos dois lados pelo PC: o celular apaga a cópia dele
+      final sameFile = repo.cache.ownFile(repo.local.tracks[sameNow]!);
+      expect(sameFile.existsSync(), isTrue);
+      await onPc(pc, 'from spotify2.biblioteca import Biblioteca; Biblioteca().erase_track("$sameNow")');
+      await repo.refresh();
+      await waitSync(repo);
+      expect(repo.tracks.containsKey(sameNow), isFalse);
+      expect(repo.local.tracks.containsKey(sameNow), isFalse);
+      expect(sameFile.existsSync(), isFalse);
+      expect(repo.hasPending, isFalse);
     });
   });
 }

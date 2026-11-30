@@ -89,6 +89,8 @@ class LocalData {
   Set<String> phoneLyrics = {};
   Set<String> pendingLyrics = {};
   Set<String> refused = {}; // músicas que o PC recusou (não são áudio): não tenta de novo
+  Set<String> pendingErase = {}; // "Apagar dos dois lados" ainda não enviado ao PC
+  Set<String> hidden = {}; // "tamanho:sha1" de arquivos da pasta vigiada que o Android não deixou apagar
 
   LocalData(this.file);
 
@@ -111,6 +113,8 @@ class LocalData {
         d.phoneLyrics = ids('phone_lyrics');
         d.pendingLyrics = ids('pending_lyrics');
         d.refused = ids('refused');
+        d.pendingErase = ids('pending_erase');
+        d.hidden = ids('hidden');
       }
     } catch (_) {
       // arquivo estragado: guarda uma cópia para análise e começa do zero
@@ -132,6 +136,8 @@ class LocalData {
       'phone_lyrics': phoneLyrics.toList(),
       'pending_lyrics': pendingLyrics.toList(),
       'refused': refused.toList(),
+      'pending_erase': pendingErase.toList(),
+      'hidden': hidden.toList(),
     }), flush: true);
     await tmp.rename(file.path);
   }

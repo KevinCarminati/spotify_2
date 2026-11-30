@@ -15,7 +15,8 @@ Segurança:
   na pasta escolhida para elas (nome limpo, nunca um caminho vindo de fora, sem substituir
   arquivo existente, até 1 GB, só mp3/wav/ogg/flac); letras só são gravadas ao lado de uma
   música do banco que ainda não tem letra (nunca substitui); playlists mudam só pelas
-  operações de apply_changes.
+  operações de apply_changes. "Apagar dos dois lados" (DELETE /api/tracks/ID) manda os
+  arquivos para a Lixeira do Windows (dá para recuperar), nunca apaga de vez.
 
 Arquivos (em ~/.organizador_musicas):
 - servidor.json: porta e senha de acesso (criada na primeira vez).
@@ -52,7 +53,7 @@ CONF_FILE = os.path.join(CONFIG_DIR, "servidor.json")
 STATE_FILE = os.path.join(CONFIG_DIR, "servidor.estado.json")
 LOG_FILE = os.path.join(CONFIG_DIR, "servidor.log")
 DEFAULT_PORT = 8765
-API_VERSION = 2  # 2: sincronização (músicas, letras e playlists vindas do celular)
+API_VERSION = 3  # 2: sincronização vinda do celular; 3: apagar dos dois lados e devolver o que sumiu
 MAX_UPLOAD = 1024 ** 3
 MAX_JSON = 2 * 1024 * 1024
 # recusa músicas do celular se o disco ficar com menos que isso (a variável é só para testes)
@@ -215,11 +216,12 @@ def looks_like_audio(path, ext):
         return False
 
 
-def free_path(folder, filename):
-    """Caminho que ainda não existe: "Nome.mp3", "Nome (2).mp3"..."""
+def free_path(folder, filename, taken=lambda p: False):
+    """Caminho que ainda não existe: "Nome.mp3", "Nome (2).mp3"... (nem no disco, nem
+    no banco: `taken`)"""
     stem, ext = os.path.splitext(filename)
     path, n = os.path.join(folder, filename), 2
-    while os.path.exists(path) or os.path.exists(lrc.lyrics_path(path)):
+    while os.path.exists(path) or os.path.exists(lrc.lyrics_path(path)) or taken(path):
         path = os.path.join(folder, f"{stem} ({n}){ext}")
         n += 1
     return path
@@ -460,6 +462,8 @@ def track_info(row):
         "ext": t.ext.lower().lstrip("."), "size": row["size"],
         "duration": dur, "cover": has_cover,
         "missing": not exists,
+        # o app do PC procurou e não achou (apagada, não só renomeada): o celular devolve
+        "gone": bool(row["missing"]),
         "lyrics": exists and os.path.isfile(lrc.lyrics_path(path)),
         "translations": lrc.translations_available(path) if exists else [],
         "rev": row["rev"],
@@ -568,7 +572,8 @@ def create_app(token, db_path=DB_FILE):
     def tracks():
         with open_db() as db:
             library_ids(db)  # registra as músicas novas da pasta
-            return {"rev": db.revision(), "tracks": [track_info(r) for r in db.tracks()]}
+            return {"rev": db.revision(), "tracks": [track_info(r) for r in db.tracks()],
+                    "erased": db.erased_ids()}
 
     @app.get("/api/library")
     def library():
@@ -666,7 +671,8 @@ def create_app(token, db_path=DB_FILE):
                 tid = it.get("id") if isinstance(it, dict) else None
                 if not isinstance(tid, str) or not ID_RE.match(tid):
                     continue
-                if db.track(tid) is not None:
+                row = db.track(tid)
+                if row is not None and not row["missing"]:
                     out[tid] = tid
                     continue
                 size, fp = it.get("size"), it.get("hash")
@@ -680,22 +686,34 @@ def create_app(token, db_path=DB_FILE):
     async def upload(tid: str, request: Request, name: str = ""):
         """Recebe uma música do celular (corpo = o arquivo). Grava na pasta das músicas do
         celular com o mesmo ID. Devolve {"id": ID no PC, "new": se gravou agora}."""
-        if not ID_RE.match(tid):
-            raise HTTPException(400, "ID inválido")
-        ext = os.path.splitext(name)[1].lower()
-        if ext not in AUDIO_EXTS:
-            raise HTTPException(415, "formato não aceito")
         declared = request.headers.get("content-length")
         if declared and (not declared.isdigit() or int(declared) > MAX_UPLOAD):
             raise HTTPException(413, "arquivo grande demais")
+
+        async def refuse(code, msg):
+            # lê e descarta o que o celular está enviando antes de responder (responder no
+            # meio do envio derruba a conexão, e o celular não veria a mensagem)
+            async for _ in request.stream():
+                pass
+            raise HTTPException(code, msg)
+
+        if not ID_RE.match(tid):
+            await refuse(400, "ID inválido")
+        ext = os.path.splitext(name)[1].lower()
+        if ext not in AUDIO_EXTS:
+            await refuse(415, "formato não aceito")
         with open_db() as db:
-            if db.track(tid) is not None:  # já veio antes (a resposta pode ter se perdido)
-                return {"id": tid, "new": False}
+            row = db.track(tid)
+            already = row is not None and not row["missing"]
             folder = upload_folder(db)
+        if already:  # já veio antes (a resposta pode ter se perdido)
+            async for _ in request.stream():
+                pass
+            return {"id": tid, "new": False}
         if not folder:
-            raise HTTPException(409, "Escolha a pasta das músicas no app do PC.")
+            await refuse(409, "Escolha a pasta das músicas no app do PC.")
         if free_space(folder) - int(declared or 0) < MIN_FREE:
-            raise HTTPException(507, LOW_SPACE)
+            await refuse(507, LOW_SPACE)
         tmp = os.path.join(folder, f".tmp_{tid}_{secrets.token_hex(4)}{ext}")
         got = 0
         try:
@@ -713,20 +731,41 @@ def create_app(token, db_path=DB_FILE):
                 raise HTTPException(415, "O arquivo não é uma música (ou está estragado).")
             size, fp = fingerprint(tmp)
             with open_db() as db:
-                if db.track(tid) is not None:
+                row = db.track(tid)
+                if row is not None and not row["missing"]:
                     return {"id": tid, "new": False}
                 same = db.find_fp(size, fp)
                 if same:
                     return {"id": same, "new": False}
-                dest = free_path(folder, safe_filename(name, ext))
+                dest = free_path(folder, safe_filename(name, ext), lambda p: db.path_taken(p, tid))
                 os.rename(tmp, dest)  # não substitui: falha se o nome já existir
-                db.add_track(dest, tid)
+                if row is not None:  # tinha sumido do PC: volta com o mesmo ID e nas mesmas listas
+                    db.restore_track(tid, dest)
+                else:
+                    db.add_track(dest, tid)
             log.info("música recebida do celular: %s", os.path.basename(dest))
             return {"id": tid, "new": True}
         finally:
             with contextlib.suppress(OSError):
                 if os.path.exists(tmp):
                     os.remove(tmp)
+
+    @app.delete("/api/tracks/{tid}")
+    def erase(tid: str):
+        """"Apagar dos dois lados" pedido pelo celular: a música (e a letra) vai para a
+        Lixeira do PC e sai do banco e das playlists."""
+        if not ID_RE.match(tid):
+            raise HTTPException(400, "ID inválido")
+        with open_db() as db:
+            try:
+                done = db.erase_track(tid)
+            except OSError as e:
+                log.warning("não foi possível apagar %s: %s", tid, e)
+                raise HTTPException(409, "Não foi possível apagar no PC (a música está tocando no app do PC?). "
+                                         "Tente de novo depois.") from None
+        if done:
+            log.info("música apagada a pedido do celular: %s", tid)
+        return {"erased": done}
 
     @app.put("/api/tracks/{tid}/lyrics")
     async def put_lyrics(tid: str, request: Request):

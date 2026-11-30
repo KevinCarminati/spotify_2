@@ -133,12 +133,19 @@ Future<void> showTrackMenu(BuildContext context, Track t, {String? inList}) asyn
             title: Text('Remover de "${list.label}"'),
             onTap: () => Navigator.pop(c, 'remover'),
           ),
+        ListTile(
+          leading: const Icon(Icons.delete_forever_outlined, color: Color(0xFFFF8A80)),
+          title: Text(repo.phoneOnly ? 'Apagar do celular' : 'Apagar dos dois lados'),
+          onTap: () => Navigator.pop(c, 'apagar'),
+        ),
         const SizedBox(height: 8),
       ]),
     ),
   );
   if (!context.mounted) return;
   switch (choice) {
+    case 'apagar':
+      await eraseTrack(context, t);
     case 'curtir':
       await repo.toggleFavorite(t.id);
     case 'playlist':
@@ -149,6 +156,37 @@ Future<void> showTrackMenu(BuildContext context, Track t, {String? inList}) asyn
       await repo.removeFromPlaylist(list!.id, [t.id]);
       if (context.mounted) toast(context, 'Removida de "${list.label}".');
   }
+}
+
+/// "Apagar dos dois lados" (ou "Apagar do celular", no modo só celular), com confirmação.
+Future<void> eraseTrack(BuildContext context, Track t) async {
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: Text(repo.phoneOnly ? 'Apagar "${t.label}" do celular?' : 'Apagar "${t.label}" dos dois lados?'),
+      content: Text(repo.phoneOnly
+          ? 'A música sai do celular e de todas as playlists. Não dá para desfazer.'
+          : 'A música sai do celular e do PC, e de todas as playlists e das curtidas. '
+              'No PC, o arquivo (e a letra) vai para a Lixeira do Windows. '
+              'Sem conexão agora, ela some daqui já e é apagada no PC quando conectar.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
+        TextButton(
+          style: TextButton.styleFrom(foregroundColor: const Color(0xFFFF8A80)),
+          onPressed: () => Navigator.pop(c, true),
+          child: const Text('Apagar'),
+        ),
+      ],
+    ),
+  );
+  if (ok != true) return;
+  if (player.current.value?.id == t.id) await player.stop();
+  final fileGone = await repo.eraseEverywhere(t);
+  if (!context.mounted) return;
+  toast(context, fileGone
+      ? 'Música apagada.'
+      : 'Música apagada do app, mas o Android não deixou apagar o arquivo da pasta. '
+          'Ele não volta para a biblioteca; apague pelo gerenciador de arquivos, se quiser.');
 }
 
 /// Renomear/apagar a playlist aberta.
