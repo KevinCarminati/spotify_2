@@ -196,33 +196,76 @@ def stop_process():
     return None
 
 
+def connect_uri(url, token):
+    """Texto do QR code que o app do celular lê para se conectar (endereço + senha)."""
+    from urllib.parse import urlencode
+    return "spotify2://conectar?" + urlencode({"url": url, "token": token})
+
+
 # ---------------------------------------------------------------- dados
-_durations = {}  # (caminho, mtime, tamanho) -> segundos
+_media = {}  # (caminho, mtime, tamanho) -> (segundos, tem capa)
 
 
-def duration(path):
+def find_cover(audio):
+    """(bytes, tipo) da capa embutida num arquivo aberto pelo mutagen, ou None."""
+    pics = getattr(audio, "pictures", None)  # FLAC
+    if pics:
+        return pics[0].data, pics[0].mime or "image/jpeg"
+    tags = getattr(audio, "tags", None)
+    if not tags:
+        return None
+    if hasattr(tags, "getall"):  # ID3 (MP3, WAV)
+        apic = tags.getall("APIC")
+        if apic:
+            return apic[0].data, apic[0].mime or "image/jpeg"
+        return None
+    try:  # Ogg Vorbis: imagem em base64 no comentário METADATA_BLOCK_PICTURE
+        vals = tags.get("metadata_block_picture") or []
+        if vals:
+            import base64
+            from mutagen.flac import Picture
+            p = Picture(base64.b64decode(vals[0]))
+            return p.data, p.mime or "image/jpeg"
+    except Exception:
+        pass
+    return None
+
+
+def media_info(path):
+    """(duração em segundos, tem capa embutida), com cache por arquivo."""
     try:
         stt = os.stat(path)
     except OSError:
-        return None
+        return None, False
     key = (path, stt.st_mtime, stt.st_size)
-    if key not in _durations:
+    if key not in _media:
         try:
             from mutagen import File as MutagenFile
-            _durations[key] = round(float(MutagenFile(path).info.length), 2)
+            audio = MutagenFile(path)
+            dur = round(float(audio.info.length), 2)
+            try:
+                has_cover = find_cover(audio) is not None
+            except Exception:
+                has_cover = False
+            _media[key] = (dur, has_cover)
         except Exception:
-            _durations[key] = None
-    return _durations[key]
+            _media[key] = (None, False)
+    return _media[key]
+
+
+def duration(path):
+    return media_info(path)[0]
 
 
 def track_info(row):
     path = row["path"]
     t = Track(path)
     exists = not row["missing"] and os.path.isfile(path)
+    dur, has_cover = media_info(path) if exists else (None, False)
     return {
         "id": row["id"], "title": t.song, "artist": t.artist, "num": t.old_num,
         "ext": t.ext.lower().lstrip("."), "size": row["size"],
-        "duration": duration(path) if exists else None,
+        "duration": dur, "cover": has_cover,
         "missing": not exists,
         "lyrics": exists and os.path.isfile(lrc.lyrics_path(path)),
         "translations": lrc.translations_available(path) if exists else [],
@@ -371,6 +414,21 @@ def create_app(token, db_path=DB_FILE):
         ext = os.path.splitext(path)[1].lower()
         # FileResponse responde a "Range" (avançar a música sem baixar tudo)
         return FileResponse(path, media_type=MEDIA_TYPES.get(ext, "application/octet-stream"))
+
+    @app.get("/api/tracks/{tid}/cover")
+    def cover(tid: str):
+        from fastapi.responses import Response
+        from mutagen import File as MutagenFile
+        path = track_path(tid)
+        try:
+            found = find_cover(MutagenFile(path))
+        except Exception:
+            found = None
+        if not found:
+            raise HTTPException(404, "esta música não tem capa")
+        data, mime = found
+        return Response(data, media_type=mime if mime.startswith("image/") else "image/jpeg",
+                        headers={"Cache-Control": "private, max-age=86400"})
 
     @app.get("/api/tracks/{tid}/lyrics")
     def lyrics(tid: str):

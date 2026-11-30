@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Recursos usados só pelo nome (a partir do Dart): sem isto, a compilação final os remove.
+     ic_stat_logo: ícone da notificação de música (sem ele o app fecha ao tocar).
+     audio_service_*: botões tocar/pausar/anterior/próxima da notificação e da tela de bloqueio.
+     ic_ctrl_*: botões repetir e aleatório da notificação. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_stat_logo,@drawable/ic_launcher_foreground,@mipmap/ic_launcher,@drawable/audio_service_*,@drawable/ic_ctrl_*" />

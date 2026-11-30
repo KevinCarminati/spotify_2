@@ -1,0 +1,13 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  errors:
+    # O Flutter 3.47+ marca package:flutter/material.dart como obsoleto em favor do pacote
+    # material_ui. Continua funcionando; a troca fica para quando o pacote novo estabilizar.
+    deprecated_member_use: ignore
+    # LockCachingAudioSource (guardar a música enquanto toca) é marcado como experimental no
+    # just_audio. Usado de propósito no modo de cache automático.
+    experimental_member_use: ignore
+  exclude:
+    - build/**
+    - android/**

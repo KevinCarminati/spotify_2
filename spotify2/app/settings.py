@@ -61,10 +61,14 @@ class SettingsMixin:
             ("Copiar", "duplicate", self.copy_token),
             ("Gerar nova", "refresh", self.regenerate_token))
         self.srv_tok_btn, self.srv_tok_copy = self.srv_tok_lbl.btns[:2]
+        self.settings_row(card, "Conectar o app do celular",
+                          "No app, toque em \"Ler QR code\" e aponte a câmera para o código.",
+                          ("Mostrar QR code", "search", self.show_qr))
         self.settings_note(
             card, "Para ouvir no celular de qualquer lugar: instale o Tailscale no PC e no "
                   "celular, entre com a mesma conta e ligue o servidor. No celular, com o "
-                  "Tailscale ligado, abra o endereço acima no navegador e digite a senha. "
+                  "Tailscale ligado, conecte o app pelo QR code (ou abra o endereço acima no "
+                  "navegador e digite a senha). "
                   "O servidor continua ligado com o app fechado (o PC precisa ficar ligado e "
                   "sem suspender). Só aparelhos da sua conta do Tailscale chegam até ele.")
 
@@ -271,12 +275,64 @@ class SettingsMixin:
     def copy_token(self):
         self.copy_text(servidor.load_conf()["token"], self.srv_tok_copy)
 
+    def show_qr(self):
+        """Janela com o QR code (endereço + senha) para o app do celular ler."""
+        url = (getattr(self, "srv_state", None) or {}).get("url")
+        if not url:
+            messagebox.showinfo("Conectar o celular", "Ligue o servidor primeiro.", parent=self)
+            return
+        try:
+            import segno
+            qr = segno.make(servidor.connect_uri(url, servidor.load_conf()["token"]), error="m")
+        except Exception as e:
+            messagebox.showerror("Conectar o celular", f"Não foi possível gerar o QR code:\n{e}",
+                                 parent=self)
+            return
+        old = getattr(self, "qr_win", None)
+        if old is not None and old.winfo_exists():
+            old.destroy()
+        c = self.c
+        win = self.qr_win = tk.Toplevel(self)
+        win.title("Conectar o celular")
+        win.configure(bg=c["panel"])
+        win.transient(self)
+        win.resizable(False, False)
+        # QR preto no branco com margem (sempre, nos dois temas: a câmera precisa do contraste).
+        # É uma imagem, então a troca de tema não mexe nas cores.
+        rows = [[bool(v) for v in row] for row in qr.matrix]
+        border, scale = 4, 7
+        size = (len(rows) + 2 * border) * scale
+        img = tk.PhotoImage(width=size, height=size)
+        img.put("#ffffff", to=(0, 0, size, size))
+        for y, row in enumerate(rows):
+            for x, dark in enumerate(row):
+                if dark:
+                    x0, y0 = (x + border) * scale, (y + border) * scale
+                    img.put("#000000", to=(x0, y0, x0 + scale, y0 + scale))
+        win.qr_img = img  # mantém a referência (senão a imagem some)
+        tk.Label(win, text="Leia com o app do celular", font=self.bold(13), bg=c["panel"],
+                 fg=c["fg"]).pack(padx=24, pady=(18, 4))
+        tk.Label(win, text=url, font=(self.ff, 9), bg=c["panel"], fg=c["sub"]).pack(padx=24)
+        tk.Label(win, image=img, bd=0, bg=c["panel"]).pack(padx=24, pady=14)
+        tk.Label(win, text="O código contém a senha de acesso: não mostre para outras pessoas.",
+                 font=(self.ff, 9), bg=c["panel"], fg=c["sub"], wraplength=size).pack(padx=24)
+        self.make_btn(win, "Fechar", win.destroy, icon="close").pack(pady=(10, 18))
+        win.bind("<Escape>", lambda e: win.destroy())
+        win.update_idletasks()
+        x = self.winfo_rootx() + (self.winfo_width() - win.winfo_width()) // 2
+        y = self.winfo_rooty() + (self.winfo_height() - win.winfo_height()) // 2
+        win.geometry(f"+{max(0, x)}+{max(0, y)}")
+        win.focus_set()
+
     def regenerate_token(self):
         if not messagebox.askyesno(
                 "Gerar nova senha", "Gerar uma nova senha de acesso?\n\nO celular vai precisar "
                 "entrar de novo, e o servidor será reiniciado se estiver ligado.", parent=self):
             return
         servidor.new_token()
+        old = getattr(self, "qr_win", None)
+        if old is not None and old.winfo_exists():  # o QR aberto tinha a senha antiga
+            old.destroy()
         if servidor.status()["running"]:  # o servidor guarda a senha ao ligar
             servidor.stop_process()
             self.after(800, lambda: servidor.start_process())

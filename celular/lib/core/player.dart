@@ -1,0 +1,400 @@
+import 'dart:async';
+import 'dart:math';
+
+import 'package:audio_service/audio_service.dart';
+import 'package:audio_session/audio_session.dart';
+import 'package:flutter/foundation.dart';
+import 'package:just_audio/just_audio.dart';
+
+import 'cache.dart';
+import 'log.dart';
+import 'models.dart';
+import 'repo.dart';
+
+/// Player com fila, aleatório e repetir. Funciona com o app em segundo plano: os controles
+/// aparecem na notificação, na tela de bloqueio e respondem aos botões do fone.
+class PlayerHandler extends BaseAudioHandler with SeekHandler {
+  final Repo repo;
+  final AudioPlayer player = AudioPlayer();
+
+  List<Track> items = []; // fila na ordem da lista
+  List<int> order = []; // ordem de reprodução (índices de items); embaralhada no aleatório
+  int pos = -1; // posição em order
+  bool shuffle = false;
+  int repeat = 0; // 0 desligado, 1 repetir a fila, 2 repetir a música
+  String? source; // nome da lista de onde a fila veio
+
+  /// Música atual (para a interface).
+  final ValueNotifier<Track?> current = ValueNotifier(null);
+
+  /// Muda quando aleatório/repetir/fila mudam (para a interface redesenhar).
+  final ValueNotifier<int> changes = ValueNotifier(0);
+
+  /// Mensagens de erro para mostrar na tela.
+  final StreamController<String> errors = StreamController.broadcast();
+
+  bool _loaded = false; // a música atual já foi carregada no player
+  Duration _pendingPos = Duration.zero; // tempo de onde continuar (sessão restaurada)
+  int _loadGen = 0;
+  Timer? _saveTimer;
+
+  PlayerHandler(this.repo) {
+    player.playbackEventStream.listen((_) => _broadcast(), onError: (Object e, StackTrace st) {
+      Log.write('erro do player (${currentTrack?.id})', e, st);
+      errors.add('Erro ao tocar: $e');
+    });
+    player.playingStream.listen((_) {
+      _broadcast();
+      saveSession();
+    });
+    player.processingStateStream.listen((s) {
+      Log.write('estado: ${s.name} (tocando=${player.playing}, ${player.position.inSeconds} s)');
+      if (s == ProcessingState.completed) _onCompleted();
+    });
+    player.durationStream.listen((d) {
+      final item = mediaItem.value;
+      if (d != null && item != null && item.duration == null) mediaItem.add(item.copyWith(duration: d));
+    });
+    _saveTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (player.playing) saveSession();
+    });
+    _setupSession();
+  }
+
+  Future<void> _setupSession() async {
+    final session = await AudioSession.instance;
+    await session.configure(const AudioSessionConfiguration.music());
+    // fone desconectado: pausa (em vez de tocar no alto-falante)
+    session.becomingNoisyEventStream.listen((_) => player.pause());
+  }
+
+  Track? get currentTrack => pos >= 0 && pos < order.length ? items[order[pos]] : null;
+  Duration get position => _loaded ? player.position : _pendingPos;
+
+  // ------------------------------------------------------ estado do sistema
+  void _broadcast() {
+    playbackState.add(playbackState.value.copyWith(
+      controls: [
+        MediaControl.skipToPrevious,
+        if (player.playing) MediaControl.pause else MediaControl.play,
+        MediaControl.skipToNext,
+        // botões extras (ícones em res/drawable/ic_ctrl_*; desligado = meio transparente)
+        MediaControl.custom(
+          androidIcon: const ['drawable/ic_ctrl_repeat_off', 'drawable/ic_ctrl_repeat',
+              'drawable/ic_ctrl_repeat_one'][repeat],
+          label: const ['Repetir: desligado', 'Repetir a fila', 'Repetir esta música'][repeat],
+          name: 'repetir',
+        ),
+        MediaControl.custom(
+          androidIcon: shuffle ? 'drawable/ic_ctrl_shuffle' : 'drawable/ic_ctrl_shuffle_off',
+          label: shuffle ? 'Aleatório: ligado' : 'Aleatório: desligado',
+          name: 'aleatorio',
+        ),
+      ],
+      systemActions: const {
+        MediaAction.seek, MediaAction.seekForward, MediaAction.seekBackward,
+        MediaAction.play, MediaAction.pause, MediaAction.playPause,
+        MediaAction.skipToNext, MediaAction.skipToPrevious, MediaAction.stop,
+      },
+      androidCompactActionIndices: const [0, 1, 2],
+      processingState: _loaded
+          ? const {
+              ProcessingState.idle: AudioProcessingState.idle,
+              ProcessingState.loading: AudioProcessingState.loading,
+              ProcessingState.buffering: AudioProcessingState.buffering,
+              ProcessingState.ready: AudioProcessingState.ready,
+              ProcessingState.completed: AudioProcessingState.completed,
+            }[player.processingState]!
+          : (currentTrack != null ? AudioProcessingState.ready : AudioProcessingState.idle),
+      playing: player.playing,
+      updatePosition: position,
+      bufferedPosition: player.bufferedPosition,
+      speed: player.speed,
+      queueIndex: pos >= 0 ? order[pos] : null,
+      repeatMode: const [AudioServiceRepeatMode.none, AudioServiceRepeatMode.all, AudioServiceRepeatMode.one][repeat],
+      shuffleMode: shuffle ? AudioServiceShuffleMode.all : AudioServiceShuffleMode.none,
+    ));
+  }
+
+  MediaItem _item(Track t, Uri? art) => MediaItem(
+        id: t.id,
+        title: t.label,
+        artist: t.artistLabel,
+        album: source ?? 'Spotify 2',
+        duration: t.duration != null ? Duration(milliseconds: (t.duration! * 1000).round()) : null,
+        artUri: art,
+      );
+
+  // ------------------------------------------------------------- fila
+  /// Toca [list] a partir de [start].
+  Future<void> playList(List<Track> list, int start,
+      {String? source, Duration? at, bool autoplay = true}) async {
+    if (list.isEmpty) return;
+    items = List.of(list);
+    this.source = source;
+    start = start.clamp(0, items.length - 1);
+    _makeOrder(start);
+    queue.add([for (final t in items) _item(t, null)]);
+    changes.value++;
+    if (autoplay) {
+      await _load(true, at);
+    } else {
+      _prepare(at ?? Duration.zero);
+    }
+  }
+
+  void _makeOrder(int first) {
+    order = List.generate(items.length, (i) => i);
+    if (shuffle) {
+      order.remove(first);
+      order.shuffle(Random());
+      order.insert(0, first);
+      pos = 0;
+    } else {
+      pos = first;
+    }
+  }
+
+  /// Mostra a música como atual sem carregar (carrega ao tocar em "tocar").
+  void _prepare(Duration at) {
+    final t = currentTrack;
+    if (t == null) return;
+    _loadGen++;
+    _loaded = false;
+    _pendingPos = at;
+    current.value = t;
+    mediaItem.add(_item(t, null));
+    unawaited(player.stop());
+    _broadcast();
+    _loadCover(t, _loadGen);
+  }
+
+  AudioSource _source(Track t) {
+    final cache = repo.cache;
+    if (cache.has(t)) return AudioSource.file(cache.audioFile(t).path);
+    final api = repo.api;
+    if (api == null) throw StateError('sem conexão');
+    // toca direto do PC; no modo automático a música é baixada à parte (Cache.keepPlayed).
+    // (O LockCachingAudioSource, que guarda enquanto toca, é experimental e travava ao avançar.)
+    return AudioSource.uri(api.audioUri(t.id), headers: api.headers);
+  }
+
+  Future<void> _load(bool play, Duration? at) async {
+    final t = currentTrack;
+    if (t == null) return;
+    final gen = ++_loadGen;
+    current.value = t;
+    mediaItem.add(_item(t, null));
+    repo.cache.touch(t.id);
+    _loadCover(t, gen);
+    try {
+      _loaded = true;
+      final src = _source(t);
+      Log.write('carregar ${t.id} (${src.runtimeType}, em ${at?.inSeconds ?? 0} s, play=$play)');
+      await player.setAudioSource(src, initialPosition: at);
+    } catch (e, st) {
+      Log.write('falha ao carregar ${t.id}', e, st);
+      if (gen != _loadGen) return;
+      _loaded = false;
+      _pendingPos = Duration.zero;
+      _broadcast();
+      errors.add(repo.online || repo.cache.has(t)
+          ? 'Não foi possível tocar "${t.label}".'
+          : 'Sem conexão com o PC: "${t.label}" não está baixada no celular.');
+      return;
+    }
+    if (gen != _loadGen) return;
+    if (play) unawaited(player.play());
+    saveSession();
+    final api = repo.api;
+    // já busca a letra, para aparecer na hora ao abrir o player
+    if (t.lyrics) unawaited(repo.cache.lyrics(repo.online ? api : null, t));
+    if (repo.cache.mode == CacheMode.auto && api != null && !repo.cache.has(t)) {
+      repo.cache.keepPlayed(api, t);
+    }
+  }
+
+  Future<void> _loadCover(Track t, int gen) async {
+    final f = await repo.cache.cover(repo.online ? repo.api : null, t);
+    if (gen == _loadGen && f != null && mediaItem.value?.id == t.id) {
+      mediaItem.add(mediaItem.value!.copyWith(artUri: f.uri));
+    }
+  }
+
+  /// Anda [dir] posições, pulando as músicas que não dá para tocar agora.
+  Future<void> _step(int dir, {bool auto = false}) async {
+    if (order.isEmpty) return;
+    var p = pos;
+    for (var n = 0; n < order.length; n++) {
+      p += dir;
+      if (p >= order.length) {
+        if (auto && repeat == 0) {
+          // fim da fila: para no começo da última música, como no PC
+          await player.pause();
+          await player.seek(Duration.zero);
+          return;
+        }
+        p = 0;
+      } else if (p < 0) {
+        p = order.length - 1;
+      }
+      if (repo.playable(items[order[p]])) {
+        pos = p;
+        changes.value++;
+        await _load(true, null);
+        return;
+      }
+    }
+    errors.add('Nenhuma música desta fila pode tocar agora (sem conexão com o PC).');
+  }
+
+  void _onCompleted() {
+    if (repeat == 2) {
+      player.seek(Duration.zero).then((_) => player.play());
+    } else {
+      _step(1, auto: true);
+    }
+  }
+
+  // ------------------------------------------------------------ comandos
+  @override
+  Future<void> play() async {
+    if (currentTrack == null) return;
+    if (!_loaded) {
+      await _load(true, _pendingPos);
+    } else {
+      if (player.processingState == ProcessingState.completed) await player.seek(Duration.zero);
+      await player.play();
+    }
+  }
+
+  @override
+  Future<void> pause() => player.pause();
+
+  Future<void> toggle() => player.playing ? pause() : play();
+
+  @override
+  Future<void> seek(Duration position) async {
+    if (!_loaded) {
+      _pendingPos = position;
+      _broadcast();
+      return;
+    }
+    Log.write('avançar para ${position.inSeconds} s');
+    try {
+      await player.seek(position);
+    } catch (e, st) {
+      Log.write('falha ao avançar', e, st);
+    }
+  }
+
+  @override
+  Future<void> skipToNext() => _step(1);
+
+  @override
+  Future<void> skipToPrevious() async {
+    if (position > const Duration(seconds: 3)) {
+      await seek(Duration.zero);
+    } else {
+      await _step(-1);
+    }
+  }
+
+  @override
+  Future<void> skipToQueueItem(int index) async {
+    final p = order.indexOf(index);
+    if (p < 0) return;
+    pos = p;
+    changes.value++;
+    await _load(true, null);
+  }
+
+  void toggleShuffle() {
+    shuffle = !shuffle;
+    if (pos >= 0) {
+      _makeOrder(order[pos]);
+    }
+    changes.value++;
+    _broadcast(); // atualiza o botão na notificação
+    saveSession();
+  }
+
+  void cycleRepeat() {
+    repeat = (repeat + 1) % 3;
+    changes.value++;
+    _broadcast();
+    saveSession();
+  }
+
+  /// Botões extras da notificação (repetir e aleatório).
+  @override
+  Future<dynamic> customAction(String name, [Map<String, dynamic>? extras]) async {
+    if (name == 'repetir') cycleRepeat();
+    if (name == 'aleatorio') toggleShuffle();
+  }
+
+  @override
+  Future<void> setRepeatMode(AudioServiceRepeatMode repeatMode) async {
+    repeat = switch (repeatMode) {
+      AudioServiceRepeatMode.none => 0,
+      AudioServiceRepeatMode.one => 2,
+      _ => 1,
+    };
+    changes.value++;
+    _broadcast();
+    saveSession();
+  }
+
+  @override
+  Future<void> setShuffleMode(AudioServiceShuffleMode shuffleMode) async {
+    if ((shuffleMode != AudioServiceShuffleMode.none) != shuffle) toggleShuffle();
+  }
+
+  @override
+  Future<void> stop() async {
+    saveSession();
+    await player.stop();
+    _loaded = false;
+    await super.stop();
+  }
+
+  @override
+  Future<void> onTaskRemoved() async {
+    // app fechado pela lista de recentes: continua se estiver tocando, senão encerra
+    if (!player.playing) await stop();
+  }
+
+  // -------------------------------------------------------------- sessão
+  void saveSession() {
+    final t = currentTrack;
+    if (t == null) return;
+    repo.saveSession(Session(
+      queue: [for (final i in items) i.id],
+      current: t.id,
+      pos: position.inMilliseconds / 1000,
+      shuffle: shuffle,
+      repeat: repeat,
+      source: source,
+      updated: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+    ));
+  }
+
+  /// Volta para uma sessão salva (do celular ou do PC), em pausa, a menos que [play].
+  Future<bool> restore(Session s, {bool play = false}) async {
+    final list = repo.resolve(s.queue);
+    final i = list.indexWhere((t) => t.id == s.current);
+    if (i < 0) return false;
+    shuffle = s.shuffle;
+    repeat = s.repeat;
+    await playList(list, i,
+        source: s.source,
+        at: Duration(milliseconds: (s.pos * 1000).round()),
+        autoplay: play);
+    return true;
+  }
+
+  void dispose() {
+    _saveTimer?.cancel();
+    player.dispose();
+  }
+}

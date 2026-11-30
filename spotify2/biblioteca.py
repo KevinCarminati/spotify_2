@@ -367,11 +367,23 @@ class Biblioteca:
             s["queue"] = [ids[norm(p)] for p in s["queue"]]
         if s.get("current"):
             s["current"] = self.register([s["current"]])[norm(s["current"])]
+        s.pop("updated", None)
         text = json.dumps(s, ensure_ascii=False, sort_keys=True)
+        if self._saved_session is None:  # primeira gravação desta execução: compara com o banco
+            try:
+                old = json.loads(self.get_meta(key) or "{}")
+                old.pop("updated", None)
+                self._saved_session = json.dumps(old, ensure_ascii=False, sort_keys=True)
+            except (ValueError, AttributeError):
+                pass
         if text == self._saved_session:
             return
+        # "updated": quando a sessão mudou (o celular compara com a dele para oferecer
+        # "continuar de onde parou no PC"); fica fora da comparação acima
+        stored = json.dumps({**s, "updated": round(time.time())}, ensure_ascii=False,
+                            sort_keys=True)
         with self.con:
-            self.set_meta(key, text)  # a sessão não muda a revisão (muda a cada 10 s tocando)
+            self.set_meta(key, stored)  # a sessão não muda a revisão (muda a cada 10 s tocando)
         self._saved_session = text
 
     # -------------------------------------------------------------- migração
