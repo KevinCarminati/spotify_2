@@ -83,7 +83,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ] else ...[
               ListTile(
                 leading: Icon(repo.online ? Icons.cloud_done : Icons.cloud_off,
-                    color: repo.online ? C.accent : const Color(0xFFF5C542)),
+                    color: repo.online ? C.accent : C.sub),
                 title: Text(repo.online ? 'Conectado' : 'Sem conexão'),
                 subtitle: Text(
                   '${repo.serverUrl ?? '—'}\nÚltima atualização: ${_ago(repo.syncedAt)}'
@@ -260,7 +260,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         if (!cache.downloading && cache.status != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-            child: Text(cache.status!, style: const TextStyle(color: Color(0xFFF5C542))),
+            child: Text(cache.status!, style: const TextStyle(color: C.accent)),
           ),
         if (!cache.downloading && cache.mode != CacheMode.auto)
           _Action(
@@ -331,7 +331,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             'O que você adiciona ou muda no celular (músicas, letras, playlists e favoritas) vai para o PC, '
                 'que fica sendo o backup; o que é novo no PC vem para cá.',
           ].join('\n'),
-          style: TextStyle(color: repo.syncNote != null ? const Color(0xFFF5C542) : C.sub),
+          style: TextStyle(color: repo.syncNote != null ? C.accent : C.sub),
         ),
       ),
       if (busy)

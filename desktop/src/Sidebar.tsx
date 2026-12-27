@@ -52,7 +52,7 @@ export function Sidebar({ view, onView, small, onSmall, page, onPage }: Props) {
         <Search size={20} /><span>Buscar</span>
       </button>
       <ul>
-        {row("biblioteca", "Todas as músicas", order.length, <span className="tile amber"><Library size={20} /></span>)}
+        {row("biblioteca", "Todas as músicas", order.length, <span className="tile accent"><Library size={20} /></span>)}
         {!playlists.some((p) => p.favorites) && row(FAVORITES, "Favoritas", 0, heart)}
         {playlists.map((p) =>
           row(p.id, p.favorites ? "Favoritas" : p.name, p.tracks.length,

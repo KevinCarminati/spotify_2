@@ -867,8 +867,9 @@ fn update_system(app: &AppHandle, core: &Core, media: &mut Option<MediaControls>
 /// Sem capa, o controle de mídia mostra o ícone do app (senão ficaria a capa da música anterior).
 fn default_cover(core: &Core) -> Option<PathBuf> {
     let path = core.dir.join("sem-capa.png");
-    if !path.is_file() {
-        std::fs::write(&path, include_bytes!("../icons/128x128@2x.png")).ok()?;
+    let icon = include_bytes!("../icons/128x128@2x.png");
+    if std::fs::read(&path).ok().as_deref() != Some(icon) {
+        std::fs::write(&path, icon).ok()?; // primeira vez, ou o ícone mudou de cor
     }
     Some(path)
 }

@@ -11,7 +11,7 @@ import '../core/tint.dart';
 import 'edit_lists.dart';
 import 'nav.dart';
 
-/// Logo do app: disco âmbar com equalizador (o mesmo desenho do PC).
+/// Logo do app: disco violeta com equalizador (o mesmo desenho do PC).
 class Logo extends StatelessWidget {
   final double size;
   const Logo({super.key, this.size = 64});
@@ -223,7 +223,7 @@ class _TintState extends State<Tint> {
 Color darkTint(Color c, [double amount = 0.42]) => Color.lerp(const Color(0xFF0E0E0E), c, amount)!;
 
 // ---------------------------------------------------------------- textos
-/// Destaca em âmbar o trecho procurado.
+/// Destaca em violeta o trecho procurado.
 class Hit extends StatelessWidget {
   final String text;
   final List<String> words; // já sem acento e em minúsculas
@@ -447,7 +447,7 @@ class ListRow extends StatelessWidget {
       );
 }
 
-/// Botão em forma de pílula; [on] = ligado (âmbar).
+/// Botão em forma de pílula; [on] = ligado (violeta).
 class Pill extends StatelessWidget {
   final String text;
   final Widget? leading;
@@ -536,7 +536,7 @@ class OfflineBanner extends StatelessWidget {
           return const SizedBox.shrink();
         }
         return Material(
-          color: const Color(0xFF3A2A12),
+          color: const Color(0xFF241C3D),
           child: InkWell(
             onTap: repo.loading ? null : () => repo.refresh(playing: player.current.value?.id),
             child: Padding(
@@ -546,7 +546,7 @@ class OfflineBanner extends StatelessWidget {
                 const SizedBox(width: 10),
                 const Expanded(
                   child: Text('Sem conexão com o PC: só as músicas baixadas tocam.',
-                      style: TextStyle(fontSize: 13, color: Color(0xFFF5E3B0))),
+                      style: TextStyle(fontSize: 13, color: Color(0xFFDDD0FF))),
                 ),
                 if (repo.loading)
                   const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
@@ -554,7 +554,7 @@ class OfflineBanner extends StatelessWidget {
                   const Text('Tentar', style: TextStyle(fontWeight: FontWeight.w600, color: C.accent)),
                 const SizedBox(width: 4),
                 IconButton(
-                  icon: const Icon(Icons.close, size: 18, color: Color(0xFFF5E3B0)),
+                  icon: const Icon(Icons.close, size: 18, color: Color(0xFFDDD0FF)),
                   tooltip: 'Fechar o aviso',
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,
