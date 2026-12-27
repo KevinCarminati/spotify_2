@@ -212,6 +212,8 @@ dialog input:focus-visible { outline: 0; box-shadow: inset 0 0 0 1.5px var(--amb
 .slider:is(:hover, .dragging, :focus-visible) .fill { background: var(--amber); }
 .knob { position: absolute; left: calc(var(--v) * 100% - 6px); width: 12px; height: 12px; border-radius: 50%; background: #fff; opacity: 0; pointer-events: none; }
 .slider:is(:hover, .dragging, :focus-visible) .knob { opacity: 1; }
+.tip { position: absolute; left: calc(var(--v) * 100%); bottom: 22px; translate: -50%; padding: 3px 8px; border-radius: 6px; background: var(--text); color: #141414; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; opacity: 0; pointer-events: none; transition: opacity 0.15s; }
+.tip[data-show] { opacity: 1; }
 
 .toast { position: fixed; left: 50%; bottom: 104px; max-width: 520px; padding: 11px 18px; border-radius: 10px; background: var(--text); color: #141414; translate: -50% 12px; display: flex; align-items: center; gap: 14px; opacity: 0; pointer-events: none; transition: opacity 0.2s, translate 0.2s var(--ease); z-index: 20; }
 .toast[data-show] { opacity: 1; translate: -50% 0; pointer-events: auto; }

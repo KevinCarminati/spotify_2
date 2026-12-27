@@ -85,7 +85,7 @@ export function PlayerBar({ panel, onPanel }: { panel: boolean; onPanel: () => v
         <button className="icon" title={s.muted ? "Ativar o som" : "Mudo"} onClick={() => send({ cmd: "mute" })}>
           <Vol size={19} />
         </button>
-        <Slider label="Volume" text={`${Math.round(vol * 100)}%`} value={vol} step={0.05}
+        <Slider label="Volume" text={`${Math.round(vol * 100)}%`} value={vol} step={0.05} percent
           onDrag={(v) => v !== null && send({ cmd: "volume", value: v })}
           onChange={(value) => send({ cmd: "volume", value })} />
         <button className="icon" aria-pressed={panel} title="Tocando agora" onClick={onPanel}>

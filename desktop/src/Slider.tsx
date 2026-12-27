@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type WheelEvent } from "react";
 import { everyTick } from "./store";
 
 type Props = {
@@ -9,12 +9,14 @@ type Props = {
   live?: boolean;
   step: number;
   disabled?: boolean;
+  /** volume: balão com a porcentagem ao mudar, e a rodinha do mouse muda de `step` em `step` */
+  percent?: boolean;
   onDrag?: (v: number | null) => void;
   onChange: (v: number) => void;
 };
 
 /** Barra de progresso e de volume. O movimento mexe direto no estilo, sem redesenhar o React. */
-export function Slider({ label, text, value, live, step, disabled, onDrag, onChange }: Props) {
+export function Slider({ label, text, value, live, step, disabled, percent, onDrag, onChange }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
   const read = () => (typeof value === "function" ? value() : value);
@@ -27,6 +29,44 @@ export function Slider({ label, text, value, live, step, disabled, onDrag, onCha
     return everyTick(() => show(read()));
   });
 
+  // ------------------------------------------------------------- balão e rodinha
+  const tip = useRef<HTMLSpanElement>(null);
+  const [tipped, setTipped] = useState(false);
+  const timer = useRef(0);
+  /** valor já pedido: a rodinha gira mais rápido do que o player responde */
+  const asked = useRef<number | null>(null);
+  const turned = useRef(0);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const say = (v: number) => {
+    if (!percent) return;
+    tip.current!.textContent = `${Math.round(v * 100)}%`;
+    setTipped(true);
+    clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
+      setTipped(false);
+      asked.current = null;
+      turned.current = 0;
+    }, 900);
+  };
+  const set = (v: number) => {
+    const to = Math.min(1, Math.max(0, v));
+    asked.current = to;
+    say(to);
+    onChange(to);
+  };
+  const wheel = (e: WheelEvent) => {
+    if (!percent || disabled || dragging || e.ctrlKey || !e.deltaY) return;
+    // um clique da rodinha vale 100; no touchpad, vêm muitos valores pequenos
+    if (turned.current * e.deltaY < 0) turned.current = 0;
+    turned.current += e.deltaMode ? Math.sign(e.deltaY) * 100 : e.deltaY;
+    const clicks = Math.trunc(turned.current / 100);
+    if (!clicks) return;
+    turned.current -= clicks * 100;
+    // para no próximo múltiplo: de 24% vai para 25% ou 20%
+    const now = (asked.current ?? read()) / step;
+    set((clicks < 0 ? Math.floor(now + 0.01) - clicks : Math.ceil(now - 0.01) - clicks) * step);
+  };
+
   const at = (e: PointerEvent) => {
     const r = ref.current!.getBoundingClientRect();
     return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
@@ -34,6 +74,7 @@ export function Slider({ label, text, value, live, step, disabled, onDrag, onCha
   const move = (e: PointerEvent) => {
     const v = at(e);
     show(v);
+    say(v);
     onDrag?.(v);
   };
   const key = (e: KeyboardEvent) => {
@@ -41,7 +82,7 @@ export function Slider({ label, text, value, live, step, disabled, onDrag, onCha
     if (!d || e.ctrlKey || disabled) return;
     e.preventDefault();
     e.stopPropagation();
-    onChange(Math.min(1, Math.max(0, read() + d)));
+    set((percent ? asked.current ?? read() : read()) + d);
   };
 
   return (
@@ -57,6 +98,7 @@ export function Slider({ label, text, value, live, step, disabled, onDrag, onCha
       aria-valuetext={text}
       aria-disabled={disabled}
       onKeyDown={key}
+      onWheel={wheel}
       onPointerDown={(e) => {
         if (disabled || e.button) return;
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -68,12 +110,14 @@ export function Slider({ label, text, value, live, step, disabled, onDrag, onCha
         if (!dragging) return;
         setDragging(false);
         onDrag?.(null);
+        asked.current = at(e);
         onChange(at(e));
       }}
       onPointerCancel={() => (setDragging(false), onDrag?.(null))}
     >
       <div className="rail"><div className="fill" /></div>
       <div className="knob" />
+      {percent && <span className="tip" ref={tip} data-show={tipped || dragging || undefined} aria-hidden />}
     </div>
   );
 }
