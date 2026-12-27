@@ -395,3 +395,50 @@ h2 + .twins { border-top: 0; }
 .edit-name input { margin-bottom: 12px; }
 .file-name { min-height: 19px; color: var(--soft); font-size: 12.5px; overflow-wrap: anywhere; }
 .file-name b { color: var(--amber); font-weight: 500; }
+
+/* ---------------------------------------------------------------- busca global */
+.solid.erase { background: var(--red); color: #1b0502; }
+.solid.erase:hover { background: #ee7362; }
+.gear.find { margin: 0 8px 4px; padding: 10px 18px; }
+.search-page { grid-area: main; position: relative; overflow-y: auto; padding: 20px 24px 40px; animation: enter 0.28s var(--ease); }
+.search-page > .search { width: auto; height: 46px; margin: 0; padding: 0 14px; gap: 12px; }
+.search-page > .search input { font-size: 16px; }
+.search-page kbd { font-size: 12.5px; }
+.search-page h2 { font-size: 16px; font-weight: 600; margin: 24px 8px 6px; }
+.search-page .note { color: var(--soft); padding: 0 8px; }
+.search-page .wait { padding: 24px 8px; overflow-wrap: anywhere; }
+.search-page .rows { margin: 4px 0 0; }
+.search-page .names { flex: 1; }
+.search-page mark { color: var(--amber); background: none; }
+.row.hit { display: flex; padding: 0 12px 0 8px; }
+.row.hit:focus-visible { outline-offset: -2px; }
+[data-current] .names strong { color: var(--amber); }
+.more { display: flex; align-items: center; gap: 4px; margin-top: 6px; padding: 7px 8px; border-radius: 8px; color: var(--amber); }
+.more:hover { background: #ffffff0f; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 4px; }
+.round .art { border-radius: 50%; }
+
+/* ---------------------------------------------------------------- artista */
+/* a tela de onde se veio continua por baixo, com a rolagem e a busca como estavam */
+.app > main:not(:last-of-type) { visibility: hidden; }
+.artist-link { border-radius: 3px; cursor: pointer; }
+.artist-link:hover { color: var(--text); text-decoration: underline; }
+.columns button.num { justify-content: center; gap: 2px; }
+.back { position: absolute; top: 14px; left: 20px; }
+.cover[data-artist] { display: flex; align-items: center; gap: 24px; padding-bottom: 12px; }
+.cover[data-artist] > div { min-width: 0; }
+.cover[data-artist] > .art { width: 140px; height: 140px; border-radius: 50%; }
+.cover[data-artist] h1 { font-size: clamp(28px, 4vw, 52px); }
+.partners { position: relative; padding: 4px 28px 4px; }
+.partners h2 { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
+.partners div { display: flex; flex-wrap: wrap; gap: 8px; }
+.partners button { display: flex; align-items: center; gap: 8px; max-width: 100%; height: 38px; padding: 0 14px 0 4px; border-radius: 19px; background: #ffffff14; transition: background 0.15s; }
+.partners button:hover { background: #ffffff26; }
+.partners .art { width: 30px; height: 30px; }
+.partners small { color: var(--soft); font-size: 12.5px; }
+.partners .rest { padding: 0 14px; color: var(--soft); }
+@media (max-width: 1080px) {
+  .bar .search { flex: 0 1 240px; min-width: 110px; }
+  .cover[data-artist] { gap: 16px; }
+  .cover[data-artist] > .art { width: 96px; height: 96px; }
+}

@@ -7,6 +7,8 @@ export type Ask = {
   text?: string;
   value: string;
   action: string;
+  /** ação que apaga: botão vermelho */
+  danger?: boolean;
   /** terceira saída, entre cancelar e a ação principal (ex.: "Não salvar") */
   other?: { label: string; run: () => void };
   number?: { min: number; max: number };
@@ -44,7 +46,7 @@ export function Prompt({ ask, onClose }: { ask: Ask; onClose: () => void }) {
         <div className="actions">
           <button type="button" className="text" onClick={onClose}>Cancelar</button>
           {ask.other && <button type="button" className="text" onClick={() => (onClose(), ask.other!.run())}>{ask.other.label}</button>}
-          <button className="solid">{ask.action}</button>
+          <button className={ask.danger ? "solid erase" : "solid"}>{ask.action}</button>
         </div>
       </form>
     </dialog>

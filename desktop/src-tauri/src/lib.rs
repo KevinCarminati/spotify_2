@@ -467,6 +467,18 @@ fn keep_only(app: AppHandle, core: tauri::State<Core>, keep: String, gone: Vec<S
     reload(&app)
 }
 
+/// "Apagar dos dois lados": Lixeira do Windows, e some das listas e do celular.
+#[tauri::command(async)]
+fn erase(app: AppHandle, core: tauri::State<Core>, ids: Vec<String>) -> Res<Changed> {
+    let (gone, failed) = with_db(&core, |db| db.erase(&ids, |p| organize::trash(&[p.to_path_buf()])))?;
+    let count = gone.len();
+    if count > 0 {
+        core.send(Cmd::Forget { gone });
+        reload(&app)?;
+    }
+    Ok(Changed { count, failed })
+}
+
 #[derive(Deserialize)]
 struct NewName {
     id: String,
@@ -474,8 +486,9 @@ struct NewName {
     title: String,
 }
 
+/// Quantas músicas mudaram e, das outras, o motivo.
 #[derive(Serialize)]
-struct Renamed {
+struct Changed {
     count: usize,
     failed: Vec<String>,
 }
@@ -487,7 +500,7 @@ fn name_check(core: tauri::State<Core>, name: NewName) -> Res<String> {
 }
 
 #[tauri::command(async)]
-fn rename_songs(app: AppHandle, core: tauri::State<Core>, names: Vec<NewName>) -> Res<Renamed> {
+fn rename_songs(app: AppHandle, core: tauri::State<Core>, names: Vec<NewName>) -> Res<Changed> {
     let mut moves = vec![];
     for n in names {
         let t = song(&core, &n.id)?;
@@ -500,7 +513,7 @@ fn rename_songs(app: AppHandle, core: tauri::State<Core>, names: Vec<NewName>) -
     if !done.is_empty() {
         renamed(&app, &core, &done)?;
     }
-    Ok(Renamed { count: done.len(), failed })
+    Ok(Changed { count: done.len(), failed })
 }
 
 /// Arquivos mudaram de nome pelo app: atualiza a memória, a interface e o controle de mídia.
@@ -1119,7 +1132,7 @@ pub fn run() {
             lyrics_of, lyrics_search, lyrics_use, lyrics_write, lyrics_pick, fullscreen,
             editor_open, editor_text, editor_paste, editor_save, editor_export, editor_dirty, quit,
             settings, folder_add, folder_remove, folder_sub, open_backups,
-            organize, set_distinct, keep_only, name_check, rename_songs
+            organize, set_distinct, keep_only, erase, name_check, rename_songs
         ])
         .setup(setup)
         .on_window_event(|window, event| match event {

@@ -405,6 +405,11 @@ pub fn discard(keep: &Path, gone: &[PathBuf]) -> Res<()> {
             }
         }
     }
+    trash(gone).inspect_err(|_| undo(&copied))
+}
+
+/// Manda as músicas para a Lixeira, com a letra e as traduções.
+pub fn trash(gone: &[PathBuf]) -> Res<()> {
     let leaving: HashSet<String> = gone.iter().map(|p| norm(p)).collect();
     let mut files = vec![];
     for g in gone {
@@ -421,7 +426,7 @@ pub fn discard(keep: &Path, gone: &[PathBuf]) -> Res<()> {
     }
     let mut seen = HashSet::new();
     files.retain(|p| seen.insert(norm(p)));
-    recycle(&files).inspect_err(|_| undo(&copied))
+    recycle(&files)
 }
 
 /// Lixeira do Windows. Com SPOTIFY2_SEM_LIXEIRA=1 (testes), apaga direto, como no Python.

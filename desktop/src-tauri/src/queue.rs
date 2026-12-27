@@ -149,6 +149,27 @@ impl Queue {
         }
     }
 
+    /// Músicas apagadas saem da fila. Devolve, se a atual saiu, se ainda há uma próxima: ela vira a atual.
+    pub fn forget(&mut self, gone: &[String]) -> Option<bool> {
+        let stays = |i: &Item| !gone.contains(&i.id);
+        let lost = self.current().is_some_and(|i| !stays(i));
+        let ahead = self.items.iter().skip(self.pos + 1).take(self.pending).filter(|i| stays(i)).count();
+        let before = self.items.iter().take(self.pos).filter(|i| stays(i)).count();
+        self.items.retain(stays);
+        let left: Vec<u32> = self.items.iter().map(|i| i.key).collect();
+        self.base.retain(|k| left.contains(k));
+        (self.pos, self.pending) = (before, ahead);
+        if !lost {
+            return None;
+        }
+        self.pending = ahead.saturating_sub(1);
+        let more = before < self.items.len();
+        if !more {
+            self.pos = 0;
+        }
+        Some(more)
+    }
+
     pub fn jump(&mut self, key: u32) -> bool {
         let Some(i) = self.items.iter().position(|it| it.key == key) else { return false };
         self.pos = i;
@@ -203,6 +224,24 @@ mod tests {
         a.set_shuffle(false);
         assert_eq!(cur(&a), heard[48]);
         assert!(a.items.iter().enumerate().all(|(i, it)| it.id == i.to_string()));
+    }
+
+    #[test]
+    fn apagadas_saem_da_fila() {
+        let ids = |s: &str| s.chars().map(String::from).collect::<Vec<_>>();
+        let mut q = Queue::default();
+        q.set(ids("abcde"), 2);
+        q.play_next(ids("xy")); // ab[c]xyde
+        assert_eq!((q.forget(&ids("ax")), cur(&q)), (None, "c"));
+        q.play_next(ids("z")); // depois do y, que ainda é "a seguir"
+        assert_eq!(q.items.iter().map(|i| i.id.as_str()).collect::<String>(), "bcyzde");
+        assert_eq!((q.forget(&ids("c")), cur(&q)), (Some(true), "y"));
+        q.next(false, false);
+        q.next(false, false);
+        q.next(false, false);
+        assert_eq!((q.forget(&ids("e")), cur(&q)), (Some(false), "b"), "era a última: volta ao começo");
+        assert_eq!(q.forget(&ids("byzd")), Some(false));
+        assert!(q.current().is_none());
     }
 
     #[test]

@@ -520,6 +520,31 @@ impl Db {
             return Err("escolha qual música fica".into());
         }
         files(&stays, &leaving)?;
+        self.remove_tracks(Some(keep), gone)
+    }
+
+    /// "Apagar dos dois lados" (`erase_track` no Python): tira do banco, das listas e do celular.
+    /// `file` manda cada arquivo que ainda existe para a Lixeira. Devolve os IDs apagados e, dos
+    /// outros, o motivo.
+    pub fn erase(&mut self, ids: &[String], file: impl Fn(&Path) -> Res<()>) -> Res<(Vec<String>, Vec<String>)> {
+        let (mut done, mut failed) = (vec![], vec![]);
+        for id in ids {
+            let path: Option<String> =
+                self.con.query_row("SELECT path FROM tracks WHERE id = ?", [id], |r| r.get(0)).optional().map_err(msg)?;
+            let Some(path) = path.map(PathBuf::from) else { continue };
+            match if path.is_file() { file(&path) } else { Ok(()) } {
+                Ok(()) => done.push(id.clone()),
+                Err(why) => failed.push(format!("“{}”: {why}", path.file_name().unwrap_or_default().to_string_lossy())),
+            }
+        }
+        if !done.is_empty() {
+            self.remove_tracks(None, &done)?;
+        }
+        Ok((done, failed))
+    }
+
+    /// Tira as músicas do banco e das listas; com `keep`, ela toma o lugar delas.
+    fn remove_tracks(&mut self, keep: Option<&str>, gone: &[String]) -> Res<()> {
         self.write(|con, rev| {
             let lists: Vec<String> = {
                 let mut st = con.prepare("SELECT DISTINCT playlist_id FROM items")?;
@@ -711,15 +736,15 @@ fn free_name(con: &Connection, name: &str, except: &str) -> rusqlite::Result<Res
     Ok(if taken { Err("já existe uma playlist com esse nome".into()) } else { Ok(clean) })
 }
 
-/// `keep` no lugar da primeira de `gone`; se já estava na lista, as outras só saem.
-fn swap(have: &[String], keep: &str, gone: &[String]) -> Vec<String> {
-    let mut there = have.iter().any(|t| t == keep);
+/// `keep` no lugar da primeira de `gone`; se já estava na lista (ou sem `keep`), elas só saem.
+fn swap(have: &[String], keep: Option<&str>, gone: &[String]) -> Vec<String> {
+    let mut there = keep.is_none_or(|k| have.iter().any(|t| t == k));
     let mut out = vec![];
     for t in have {
         if !gone.contains(t) {
             out.push(t.clone());
         } else if !std::mem::replace(&mut there, true) {
-            out.push(keep.to_string());
+            out.extend(keep.map(String::from));
         }
     }
     out
@@ -986,6 +1011,25 @@ mod tests {
         d.undo().unwrap();
         assert_eq!(list(&d, "p1"), "abfd", "desfazer não traz de volta a que saiu");
         d.undo().unwrap();
+    }
+
+    #[test]
+    fn apagar_dos_dois_lados() {
+        let (mut d, dir) = db("apagar");
+        for id in ids("ab") {
+            std::fs::write(dir.join(&id), &id).unwrap();
+            let p = dir.join(&id).to_string_lossy().into_owned();
+            d.con.execute("UPDATE tracks SET path = ?, pkey = ? WHERE id = ?", [&p, &p, &id]).unwrap();
+        }
+        d.edit(Edit::Remove { list: s("p1"), tracks: ids("ac") }).unwrap(); // p1 = bde
+        // a: falha; b: apaga; e: o arquivo já não existe; z: desconhecida
+        let file = |p: &Path| if p.ends_with("a") { Err("em uso".into()) } else { Ok(()) };
+        let (done, failed) = d.erase(&ids("abez"), file).unwrap();
+        assert_eq!((done, failed.len(), list(&d, "p1")), (ids("be"), 1, s("d")));
+        let erased: i64 = d.con.query_row("SELECT count(*) FROM deleted WHERE kind = 'erased'", [], |r| r.get(0)).unwrap();
+        assert_eq!((erased, d.tracks().unwrap().len()), (2, 4));
+        d.undo().unwrap();
+        assert_eq!(list(&d, "p1"), "acd", "desfazer uma mudança antiga não traz as apagadas");
     }
 
     #[test]

@@ -42,6 +42,9 @@ pub enum Cmd {
     /// Repetidas que saíram: `keep` toma o lugar delas na fila.
     #[serde(skip)]
     Replace { gone: Vec<String>, keep: String },
+    /// Músicas apagadas: saem da fila; se a atual saiu, toca a próxima.
+    #[serde(skip)]
+    Forget { gone: Vec<String> },
     /// Repete os eventos com o estado atual (a interface acabou de abrir ou voltou).
     #[serde(skip)]
     Sync,
@@ -421,6 +424,18 @@ impl Engine {
                     self.base = self.pos();
                     if playing {
                         self.resume();
+                    }
+                }
+                self.save_now();
+                self.emit_queue();
+            }
+            Cmd::Forget { gone } => {
+                if let Some(more) = self.queue.forget(&gone) {
+                    let playing = self.playing;
+                    self.halt();
+                    self.duration = self.current_path().map_or(0.0, |p| covers::info(&p).duration);
+                    if playing && more {
+                        self.play_current();
                     }
                 }
                 self.save_now();

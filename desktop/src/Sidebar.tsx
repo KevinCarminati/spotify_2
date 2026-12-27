@@ -1,4 +1,4 @@
-import { FilePlus2, Heart, Library, PanelLeft, Pencil, Play, Plus, Settings, Trash2, WandSparkles } from "lucide-react";
+import { FilePlus2, Heart, Library, PanelLeft, Pencil, Play, Plus, Search, Settings, Trash2, WandSparkles } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 import { Art } from "./Art";
 import type { Item } from "./Menu";
@@ -6,7 +6,7 @@ import {
   addFiles, askNewList, askRename, deleteList, drag, FAVORITES, library, menu, plural, send, state, useValue, type Playlist,
 } from "./store";
 
-export type Page = "organize" | "settings";
+export type Page = "search" | "organize" | "settings";
 type Props = { view: string; onView: (id: string) => void; small: boolean; onSmall: () => void; page: Page | null; onPage: (p: Page) => void };
 
 /** O que dá para fazer com uma playlist (botão direito e o "⋯" do cabeçalho). */
@@ -48,6 +48,9 @@ export function Sidebar({ view, onView, small, onSmall, page, onPage }: Props) {
         <h2>Sua biblioteca</h2>
         <button className="icon add" title="Nova playlist" onClick={() => askNewList([], onView)}><Plus size={20} /></button>
       </header>
+      <button className="gear find" aria-current={page === "search" ? "page" : undefined} title={small ? "Buscar (Ctrl+K)" : "Ctrl+K"} onClick={() => onPage("search")}>
+        <Search size={20} /><span>Buscar</span>
+      </button>
       <ul>
         {row("biblioteca", "Todas as músicas", order.length, <span className="tile amber"><Library size={20} /></span>)}
         {!playlists.some((p) => p.favorites) && row(FAVORITES, "Favoritas", 0, heart)}

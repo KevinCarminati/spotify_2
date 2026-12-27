@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
 import { Art } from "./Art";
+import { ArtistLinks } from "./Artists";
 import { library, plural, queue, send, state, useValue } from "./store";
 
 export function NowPlaying() {
@@ -13,7 +14,7 @@ export function NowPlaying() {
         <div className="hero" key={track.id}>
           <Art track={track} big />
           <h2>{track.title}</h2>
-          <p>{track.artist}</p>
+          <p><ArtistLinks text={track.artist} /></p>
         </div>
       ) : (
         <p className="hint">A música que estiver tocando aparece aqui.</p>

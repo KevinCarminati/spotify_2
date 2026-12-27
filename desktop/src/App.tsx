@@ -1,8 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { tone } from "./Art";
 import { NowPlaying } from "./NowPlaying";
 import { PlayerBar } from "./PlayerBar";
+import { Search } from "./Search";
 import { Settings } from "./Settings";
 import { Sidebar, type Page } from "./Sidebar";
 import { Menu } from "./Menu";
@@ -13,7 +14,7 @@ import { LyricsPanel } from "./Lyrics";
 import { LyricsSearch } from "./LyricsSearch";
 import { Organize } from "./Organize";
 import {
-  ask, drag, editing, FAVORITES, lastPlace, library, lyricsAt, lyricsSearch, menu, naming, rescan, send, showLyrics, state, toast, undo, useValue,
+  artists, ask, drag, editing, FAVORITES, lastPlace, library, lyricsAt, lyricsSearch, menu, naming, plain, rescan, searching, send, showLyrics, state, toast, undo, useValue,
 } from "./store";
 import { TrackList } from "./TrackList";
 
@@ -86,27 +87,53 @@ export function App() {
   const question = useValue(ask);
   const dragging = useValue(drag);
   const lyrics = useValue(lyricsAt);
-  const searching = useValue(lyricsSearch);
+  const lyricsFor = useValue(lyricsSearch);
   const edited = useValue(editing);
   const renaming = useValue(naming);
   const [page, setPage] = useState<Page | null>(null);
-  const uncover = () => (lyrics === "center" || lyrics === "full") && showLyrics(null); // a letra está por cima da lista
+  const people = useValue(artists);
+  const behind = lyrics === "center" || lyrics === "full"; // a letra está por cima da lista
+  const covered = behind || people.length > 0;
+  const uncover = () => {
+    if (behind) showLyrics(null);
+    if (people.length) artists.set([]);
+  };
   const go = (id: string) => {
     uncover();
     setPage(null);
     setView(id);
   };
+  const open = (p: Page) => {
+    uncover();
+    setPage(p);
+    if (p === "search") searching.set({ ...searching.get(), focus: searching.get().focus + 1 });
+  };
+  const live = useRef(open);
+  live.current = open;
+  useEffect(() => {
+    const find = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || e.key.toLowerCase() !== "k") return;
+      e.preventDefault();
+      if (!editing.get() && !document.querySelector("dialog[open]")) live.current("search");
+    };
+    addEventListener("keydown", find);
+    return () => removeEventListener("keydown", find);
+  }, []);
   const view = !lib.ready || saved === FAVORITES || lib.playlists.some((p) => p.id === saved) ? saved : "biblioteca";
   useTint();
   useShortcuts();
   return (
     <div className="app" data-editing={edited ? "" : undefined} data-small={small || undefined} data-panel={panel || lyrics === "side" || undefined} data-lyrics={lyrics ?? undefined}
       data-dragging={dragging ? "" : undefined}>
-      <Sidebar view={view} onView={go} small={small} onSmall={() => setSmall(!small)}
-        page={page} onPage={(p) => (uncover(), setPage(p))} />
-      {page === "settings" ? <Settings covered={lyrics === "center" || lyrics === "full"} />
-        : page === "organize" ? <Organize covered={lyrics === "center" || lyrics === "full"} />
-        : <TrackList key={view} view={view} onView={setView} covered={lyrics === "center" || lyrics === "full"} />}
+      <Sidebar view={people.length ? "" : view} onView={go} small={small} onSmall={() => setSmall(!small)}
+        page={people.length ? null : page} onPage={open} />
+      {page === "settings" ? <Settings covered={covered} />
+        : page === "search" ? <Search covered={covered} onView={go} />
+        : page === "organize" ? <Organize covered={covered} />
+        : <TrackList key={view} view={view} onView={go} covered={covered} />}
+      {people.map((name, i) => (
+        <TrackList key={`${i} ${name}`} artist={name} view={`artista:${plain(name)}`} onView={go} covered={behind || i < people.length - 1} />
+      ))}
       {panel && lyrics !== "side" && <NowPlaying />}
       {lyrics && <LyricsPanel place={lyrics} />}
       {edited && <Editor key={edited} id={edited} />}
@@ -115,7 +142,7 @@ export function App() {
         {message.text}{message.undo && <button onClick={() => (typeof message.undo === "function" ? (message.undo(), toast.set({ text: "" })) : void undo())}>Desfazer</button>}
       </div>
       {openMenu && <Menu at={openMenu} onClose={() => menu.set(null)} />}
-      {searching && <LyricsSearch key={searching} id={searching} onClose={() => lyricsSearch.set(null)} />}
+      {lyricsFor && <LyricsSearch key={lyricsFor} id={lyricsFor} onClose={() => lyricsSearch.set(null)} />}
       {renaming && <EditName key={renaming.id} song={renaming} onClose={() => naming.set(null)} />}
       {question && <Prompt ask={question} onClose={() => ask.set(null)} />}
     </div>

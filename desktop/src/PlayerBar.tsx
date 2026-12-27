@@ -3,6 +3,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Art } from "./Art";
+import { ArtistLinks } from "./Artists";
 import { Slider } from "./Slider";
 import { everyTick, FAVORITES, favorite, fmt, lastPlace, library, lyricsAt, position, send, showLyrics, state, useValue } from "./store";
 
@@ -39,7 +40,7 @@ export function PlayerBar({ panel, onPanel }: { panel: boolean; onPanel: () => v
             <Art track={track} />
             <div className="names">
               <strong title={track.title}>{track.title}</strong>
-              <span title={track.artist}>{track.artist}</span>
+              <span title={track.artist}><ArtistLinks text={track.artist} /></span>
             </div>
             <button className="icon" aria-pressed={fav} title={fav ? "Tirar das favoritas" : "Favoritar"}
               onClick={() => favorite([track.id], !fav)}>

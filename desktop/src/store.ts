@@ -79,6 +79,16 @@ export const menu = value<MenuAt | null>(null);
 export const ask = value<Ask | null>(null);
 /** música na janela "Editar nome" */
 export const naming = value<Naming | null>(null);
+/** busca global; `focus` aumenta a cada Ctrl+K, para o cursor voltar ao campo */
+export const searching = value({ text: "", focus: 0 });
+/** páginas de artista abertas, uma por cima da outra; por baixo fica a tela de onde se veio, como estava */
+export const artists = value<string[]>([]);
+export function showArtist(name: string) {
+  if (lyricsAt.get() === "center" || lyricsAt.get() === "full") showLyrics(null); // a letra está por cima
+  const now = artists.get();
+  if (plain(now[now.length - 1] ?? "") !== plain(name)) artists.set([...now, name].slice(-8));
+}
+export const closeArtist = () => artists.set(artists.get().slice(0, -1));
 /** onde a letra está aberta */
 export type Place = "center" | "side" | "full";
 export const lyricsAt = value<Place | null>(null);
@@ -218,6 +228,17 @@ export async function renameSongs(names: NewName[]): Promise<string | undefined>
     notify(`${count} ${count === 1 ? "nome corrigido" : "nomes corrigidos"}.${rest}`, true);
   } catch (e) {
     return capital(e);
+  }
+}
+/** "Apagar dos dois lados". Devolve o motivo se nenhuma saiu. */
+export async function erase(ids: string[]): Promise<string | undefined> {
+  try {
+    const { count, failed } = await invoke<{ count: number; failed: string[] }>("erase", { ids });
+    if (!count) return failed[0];
+    const rest = failed.length ? ` ${failed.length === 1 ? "Uma ficou" : `${failed.length} ficaram`}. ${failed[0]}.` : "";
+    notify(`${plural(count)} ${count === 1 ? "apagada" : "apagadas"} do PC. No celular, ${count === 1 ? "some" : "somem"} ao sincronizar.${rest}`);
+  } catch (e) {
+    return String(e);
   }
 }
 export async function addFiles(list: string) {
