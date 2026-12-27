@@ -1,14 +1,14 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowDownToLine, ArrowUpToLine, ChevronDown, ChevronUp, Clock3, Ellipsis, Hash, Heart, HeartOff, ListEnd, ListMinus,
-  ListMusic, ListPlus, Pause, Play, Plus, RefreshCw, Search, X,
+  ListMusic, ListPlus, Pause, Pencil, Play, Plus, RefreshCw, Search, X,
 } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { Art } from "./Art";
 import type { Item } from "./Menu";
 import { listActions } from "./Sidebar";
 import {
-  addTo, ask, askNewList, drag as dragging, everyTick, favorite, FAVORITES, fmt, library, lyricsAt, menu, moveIn, notify, plain,
+  addTo, ask, askNewList, drag as dragging, everyTick, favorite, FAVORITES, fmt, library, lyricsAt, menu, moveIn, naming, notify, plain,
   plural, removeFrom, reorder, rescan, send, state, useValue, type Track,
 } from "./store";
 
@@ -157,7 +157,7 @@ export function TrackList({ view, onView, covered }: { view: string; onView: (id
   const idsOf = (lines: Line[]) => lines.map((l) => l.t.id);
   const only = (l: Line) => setSel({ keys: new Set([l.key]), last: l.key });
 
-  const why = isLibrary ? "A ordem da biblioteca vai mudar na tela Organizar, que ainda não existe aqui."
+  const why = isLibrary ? "“Todas as músicas” começa pelas mais novas. Para escolher a ordem, use uma playlist."
     : "Limpe a busca e a ordenação para mudar a ordem.";
   const move = (lines: Line[], before: Line | undefined) => {
     if (!canMove) return notify(why);
@@ -300,6 +300,7 @@ export function TrackList({ view, onView, covered }: { view: string; onView: (id
       setSel({ keys: next, last: line.key });
     } else only(line);
   }
+  const editName = ({ id, artist, title }: Track) => naming.set({ id, artist, title });
   function openMenu(e: MouseEvent, line: Line) {
     const lines = sel.keys.has(line.key) ? picked() : [line];
     if (!sel.keys.has(line.key)) only(line);
@@ -322,6 +323,7 @@ export function TrackList({ view, onView, covered }: { view: string; onView: (id
       ] },
     ];
     if (!isLibrary && !favorites) items.push({ label: "Tirar desta playlist", icon: ListMinus, run: () => void removeFrom(view, ids) });
+    if (ids.length === 1) items.push({ label: "Editar nome…", icon: Pencil, off: line.t.missing, run: () => editName(line.t) });
     if (canMove && rows.length > lines.length)
       items.push("---",
         { label: "Mover para o topo", icon: ArrowUpToLine, run: () => move(lines, rows.find((l) => !lines.includes(l))) },
@@ -357,6 +359,11 @@ export function TrackList({ view, onView, covered }: { view: string; onView: (id
     if (e.target !== e.currentTarget) return;
     const at = rows.findIndex((l) => l.key === sel.last);
     if (e.key === "Enter") return play(rows[at]);
+    if (e.key === "F2") {
+      const one = picked();
+      if (one.length !== 1) return notify("Escolha uma música só para editar o nome.");
+      return one[0].t.missing ? notify("O arquivo desta música não foi encontrado.") : editName(one[0].t);
+    }
     if (e.key === "Delete" && !isLibrary && sel.keys.size) return void removeFrom(view, idsOf(picked()));
     if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
       e.preventDefault();

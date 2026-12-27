@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
+import type { Naming } from "./EditName";
 import type { MenuAt } from "./Menu";
 import type { Ask } from "./Prompt";
 
@@ -71,9 +72,13 @@ export const state = value<PlayerState>({
   shuffle: false, repeat: "off", view: "",
 });
 export const queue = value({ items: [] as QueueItem[], total: 0 });
-export const toast = value<{ text: string; undo?: boolean }>({ text: "" });
+/** `undo`: true desfaz a última mudança no banco; uma função desfaz do seu jeito */
+type Undo = boolean | (() => void);
+export const toast = value<{ text: string; undo?: Undo }>({ text: "" });
 export const menu = value<MenuAt | null>(null);
 export const ask = value<Ask | null>(null);
+/** música na janela "Editar nome" */
+export const naming = value<Naming | null>(null);
 /** onde a letra está aberta */
 export type Place = "center" | "side" | "full";
 export const lyricsAt = value<Place | null>(null);
@@ -127,7 +132,7 @@ export function everyTick(f: () => void) {
 }
 
 let toastTimer = 0;
-export function notify(text: string, undo = false) {
+export function notify(text: string, undo: Undo = false) {
   toast.set({ text, undo });
   clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => toast.set({ text: "" }), undo ? 8000 : 5000);
@@ -201,6 +206,19 @@ export const askRename = (list: string) =>
 export async function undo() {
   const what = await attempt(invoke<string | null>("undo"));
   if (what !== undefined) notify(what ? `Desfeito: ${what[0].toLowerCase()}${what.slice(1)}.` : "Nada para desfazer.");
+}
+export type NewName = { id: string; artist: string; title: string };
+/** Renomeia os arquivos. Devolve o motivo se nenhum mudou. */
+export async function renameSongs(names: NewName[]): Promise<string | undefined> {
+  try {
+    const { count, failed } = await invoke<{ count: number; failed: string[] }>("rename_songs", { names });
+    if (!count && failed.length) return capital(failed[0]);
+    if (!count) return;
+    const rest = failed.length ? ` ${failed.length === 1 ? "Um não mudou" : `${failed.length} não mudaram`}. ${failed[0]}.` : "";
+    notify(`${count} ${count === 1 ? "nome corrigido" : "nomes corrigidos"}.${rest}`, true);
+  } catch (e) {
+    return capital(e);
+  }
 }
 export async function addFiles(list: string) {
   const n = await attempt(invoke<number | null>("add_files", { list }));

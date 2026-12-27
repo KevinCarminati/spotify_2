@@ -372,3 +372,26 @@ h2 + .setting { border-top: 0; }
   .choice button { padding-inline: 9px; font-size: 13px; }
   .setting:has(.choice) > div:first-child { flex-basis: 100%; }
 }
+
+/* ---------------------------------------------------------------- organizar */
+.gear + .gear { margin-top: 0; }
+.gear:has(+ .gear) { margin-bottom: 2px; }
+.organize .choice { width: fit-content; margin-top: 16px; }
+.organize .wait { padding: 24px 0; }
+.organize :is(input[type="radio"], input[type="checkbox"]) { flex: none; width: 17px; height: 17px; accent-color: var(--amber); }
+.twins { padding: 12px 0; border-top: 1px solid var(--line); }
+h2 + .twins { border-top: 0; }
+.twins header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+.twins header p { flex: 1; min-width: 200px; }
+.twin { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 8px; }
+.twin:hover { background: #ffffff0b; }
+.twin[data-stays] { background: #ffffff14; }
+.twin > div, .rename > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.stays { color: var(--amber); font-size: 12.5px; }
+.fix { display: flex; align-items: center; gap: 16px; margin: 18px 0 10px; }
+.fix p { flex: 1; }
+.rename { display: flex; align-items: center; gap: 14px; padding: 10px 4px; border-top: 1px solid var(--line); }
+.why { color: var(--dim); font-size: 12.5px; }
+.edit-name input { margin-bottom: 12px; }
+.file-name { min-height: 19px; color: var(--soft); font-size: 12.5px; overflow-wrap: anywhere; }
+.file-name b { color: var(--amber); font-weight: 500; }

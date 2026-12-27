@@ -4,14 +4,16 @@ import { tone } from "./Art";
 import { NowPlaying } from "./NowPlaying";
 import { PlayerBar } from "./PlayerBar";
 import { Settings } from "./Settings";
-import { Sidebar } from "./Sidebar";
+import { Sidebar, type Page } from "./Sidebar";
 import { Menu } from "./Menu";
 import { Prompt } from "./Prompt";
 import { Editor } from "./Editor";
+import { EditName } from "./EditName";
 import { LyricsPanel } from "./Lyrics";
 import { LyricsSearch } from "./LyricsSearch";
+import { Organize } from "./Organize";
 import {
-  ask, drag, editing, FAVORITES, lastPlace, library, lyricsAt, lyricsSearch, menu, rescan, send, showLyrics, state, toast, undo, useValue,
+  ask, drag, editing, FAVORITES, lastPlace, library, lyricsAt, lyricsSearch, menu, naming, rescan, send, showLyrics, state, toast, undo, useValue,
 } from "./store";
 import { TrackList } from "./TrackList";
 
@@ -86,11 +88,12 @@ export function App() {
   const lyrics = useValue(lyricsAt);
   const searching = useValue(lyricsSearch);
   const edited = useValue(editing);
-  const [settings, setSettings] = useState(false);
+  const renaming = useValue(naming);
+  const [page, setPage] = useState<Page | null>(null);
   const uncover = () => (lyrics === "center" || lyrics === "full") && showLyrics(null); // a letra está por cima da lista
   const go = (id: string) => {
     uncover();
-    setSettings(false);
+    setPage(null);
     setView(id);
   };
   const view = !lib.ready || saved === FAVORITES || lib.playlists.some((p) => p.id === saved) ? saved : "biblioteca";
@@ -100,18 +103,20 @@ export function App() {
     <div className="app" data-editing={edited ? "" : undefined} data-small={small || undefined} data-panel={panel || lyrics === "side" || undefined} data-lyrics={lyrics ?? undefined}
       data-dragging={dragging ? "" : undefined}>
       <Sidebar view={view} onView={go} small={small} onSmall={() => setSmall(!small)}
-        settings={settings} onSettings={() => (uncover(), setSettings(true))} />
-      {settings ? <Settings covered={lyrics === "center" || lyrics === "full"} />
+        page={page} onPage={(p) => (uncover(), setPage(p))} />
+      {page === "settings" ? <Settings covered={lyrics === "center" || lyrics === "full"} />
+        : page === "organize" ? <Organize covered={lyrics === "center" || lyrics === "full"} />
         : <TrackList key={view} view={view} onView={setView} covered={lyrics === "center" || lyrics === "full"} />}
       {panel && lyrics !== "side" && <NowPlaying />}
       {lyrics && <LyricsPanel place={lyrics} />}
       {edited && <Editor key={edited} id={edited} />}
       {!edited && <PlayerBar panel={panel && lyrics !== "side"} onPanel={() => (lyrics === "side" ? (showLyrics(null), setPanel(true)) : setPanel(!panel))} />}
       <div role="status" className="toast" data-show={message.text ? "" : undefined}>
-        {message.text}{message.undo && <button onClick={() => void undo()}>Desfazer</button>}
+        {message.text}{message.undo && <button onClick={() => (typeof message.undo === "function" ? (message.undo(), toast.set({ text: "" })) : void undo())}>Desfazer</button>}
       </div>
       {openMenu && <Menu at={openMenu} onClose={() => menu.set(null)} />}
       {searching && <LyricsSearch key={searching} id={searching} onClose={() => lyricsSearch.set(null)} />}
+      {renaming && <EditName key={renaming.id} song={renaming} onClose={() => naming.set(null)} />}
       {question && <Prompt ask={question} onClose={() => ask.set(null)} />}
     </div>
   );

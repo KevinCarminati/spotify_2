@@ -1,4 +1,4 @@
-import { FilePlus2, Heart, Library, PanelLeft, Pencil, Play, Plus, Settings, Trash2 } from "lucide-react";
+import { FilePlus2, Heart, Library, PanelLeft, Pencil, Play, Plus, Settings, Trash2, WandSparkles } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 import { Art } from "./Art";
 import type { Item } from "./Menu";
@@ -6,7 +6,8 @@ import {
   addFiles, askNewList, askRename, deleteList, drag, FAVORITES, library, menu, plural, send, state, useValue, type Playlist,
 } from "./store";
 
-type Props = { view: string; onView: (id: string) => void; small: boolean; onSmall: () => void; settings: boolean; onSettings: () => void };
+export type Page = "organize" | "settings";
+type Props = { view: string; onView: (id: string) => void; small: boolean; onSmall: () => void; page: Page | null; onPage: (p: Page) => void };
 
 /** O que dá para fazer com uma playlist (botão direito e o "⋯" do cabeçalho). */
 export function listActions(p: Playlist): Item[] {
@@ -22,13 +23,13 @@ export function listActions(p: Playlist): Item[] {
   return items;
 }
 
-export function Sidebar({ view, onView, small, onSmall, settings, onSettings }: Props) {
+export function Sidebar({ view, onView, small, onSmall, page, onPage }: Props) {
   const { order, playlists, tracks } = useValue(library);
   const s = useValue(state);
   const over = useValue(drag)?.over;
   const row = (id: string, name: string, count: number, art: ReactNode, p?: Playlist) => (
     <li key={id}>
-      <button className="list" aria-current={view === id && !settings ? "page" : undefined} title={small ? name : undefined}
+      <button className="list" aria-current={view === id && !page ? "page" : undefined} title={small ? name : undefined}
         data-list={id === "biblioteca" ? undefined : id} data-over={over === id ? "" : undefined}
         data-playing={s.playing && s.view === id ? "" : undefined} onClick={() => onView(id)}
         onContextMenu={(e: MouseEvent) => p && menu.set({ x: e.clientX, y: e.clientY, items: listActions(p) })}>
@@ -55,9 +56,11 @@ export function Sidebar({ view, onView, small, onSmall, settings, onSettings }: 
             p.favorites ? heart
               : <Art track={p.tracks.map((id) => tracks.get(id)).find((t) => t?.cover) ?? tracks.get(p.tracks[0])} />, p))}
       </ul>
-      <button className="gear" aria-current={settings ? "page" : undefined} title={small ? "Configurações" : undefined} onClick={onSettings}>
-        <Settings size={20} /><span>Configurações</span>
-      </button>
+      {([["organize", "Organizar", WandSparkles], ["settings", "Configurações", Settings]] as const).map(([id, name, Icon]) => (
+        <button key={id} className="gear" aria-current={page === id ? "page" : undefined} title={small ? name : undefined} onClick={() => onPage(id)}>
+          <Icon size={20} /><span>{name}</span>
+        </button>
+      ))}
     </nav>
   );
 }

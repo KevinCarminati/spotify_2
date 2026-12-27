@@ -7,13 +7,14 @@ mod inspecao;
 mod library;
 mod lrclib;
 mod lyrics;
+mod organize;
 mod player;
 mod queue;
 #[cfg(windows)]
 mod taskbar;
 mod track;
 
-use db::{Db, Edit, Res};
+use db::{Db, Edit, Rename, Res};
 use editor::{Doc, Translation};
 use library::{Folders, Library, Playlist};
 use player::{Cmd, Engine, Event, Saved, State};
@@ -200,8 +201,11 @@ fn edit(app: AppHandle, core: tauri::State<Core>, edit: Edit) -> Res<Edited> {
 #[tauri::command(async)]
 fn undo(app: AppHandle, core: tauri::State<Core>) -> Res<Option<String>> {
     let what = with_db(&core, |db| db.undo())?;
-    refresh_lists(&app, &core)?;
-    Ok(what)
+    match &what {
+        Some(u) if !u.files.is_empty() => renamed(&app, &core, &u.files)?,
+        _ => refresh_lists(&app, &core)?,
+    }
+    Ok(what.map(|u| u.label))
 }
 
 #[tauri::command(async)]
@@ -242,11 +246,13 @@ struct Prefs {
     /// pastas das músicas; None = ainda não definidas (primeira vez)
     folders: Option<Vec<PathBuf>>,
     subfolders: bool,
+    /// pares de músicas que não são repetidas, embora pareçam
+    distinct: HashSet<(String, String)>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { lyrics_search: "manual".into(), translation: String::new(), folders: None, subfolders: true }
+        Prefs { lyrics_search: "manual".into(), translation: String::new(), folders: None, subfolders: true, distinct: HashSet::new() }
     }
 }
 
@@ -411,6 +417,106 @@ fn open_backups(core: tauri::State<Core>) -> Res<()> {
     let dir = core.dir.join("backup");
     let open = std::process::Command::new("explorer").arg(dir).spawn();
     open.map(drop).map_err(|e| format!("não foi possível abrir a pasta ({e})"))
+}
+
+// ---------------------------------------------------------------- organizar
+#[derive(Serialize)]
+struct Organize {
+    groups: Vec<organize::Group>,
+    names: Vec<organize::Name>,
+}
+
+/// Procura repetidas e nomes para corrigir em "Todas as músicas" e nas playlists.
+#[tauri::command(async)]
+fn organize(core: tauri::State<Core>) -> Organize {
+    let (mut tracks, lists) = {
+        let lib = core.lib.read().unwrap();
+        let ids: HashSet<&String> = lib.order.iter().chain(lib.playlists.iter().flat_map(|p| &p.tracks)).collect();
+        let tracks = ids.into_iter().filter_map(|id| lib.tracks.get(id)).filter(|t| !t.missing);
+        (tracks.cloned().collect::<Vec<Track>>(), lib.playlists.clone())
+    };
+    tracks.sort_by(|a, b| a.id.cmp(&b.id));
+    for t in tracks.iter_mut().filter(|t| !t.scanned) {
+        t.duration = covers::info(&t.path).duration; // o app acabou de abrir e ainda não leu esta
+    }
+    let distinct = core.prefs.read().unwrap().distinct.clone();
+    Organize { groups: organize::duplicates(&tracks, &lists, &distinct), names: organize::names(&tracks) }
+}
+
+/// "Não são repetidas" (ou desfaz, com `on` falso).
+#[tauri::command(async)]
+fn set_distinct(core: tauri::State<Core>, ids: Vec<String>, on: bool) -> Res<()> {
+    let all = {
+        let mut p = core.prefs.write().unwrap();
+        for (i, a) in ids.iter().enumerate() {
+            for b in &ids[i + 1..] {
+                let pair = organize::pair(a, b);
+                if on { p.distinct.insert(pair) } else { p.distinct.remove(&pair) };
+            }
+        }
+        p.clone()
+    };
+    save_prefs(&core.dir, &all)
+}
+
+/// Fica só com `keep`: as outras vão para a Lixeira, e ela toma o lugar delas.
+#[tauri::command(async)]
+fn keep_only(app: AppHandle, core: tauri::State<Core>, keep: String, gone: Vec<String>) -> Res<()> {
+    with_db(&core, |db| db.replace(&keep, &gone, organize::discard))?;
+    core.send(Cmd::Replace { gone, keep });
+    reload(&app)
+}
+
+#[derive(Deserialize)]
+struct NewName {
+    id: String,
+    artist: String,
+    title: String,
+}
+
+#[derive(Serialize)]
+struct Renamed {
+    count: usize,
+    failed: Vec<String>,
+}
+
+/// Como o arquivo vai se chamar, ou por que não dá.
+#[tauri::command]
+fn name_check(core: tauri::State<Core>, name: NewName) -> Res<String> {
+    track::file_name(&song(&core, &name.id)?, &name.artist, &name.title)
+}
+
+#[tauri::command(async)]
+fn rename_songs(app: AppHandle, core: tauri::State<Core>, names: Vec<NewName>) -> Res<Renamed> {
+    let mut moves = vec![];
+    for n in names {
+        let t = song(&core, &n.id)?;
+        let to = t.path.with_file_name(track::file_name(&t, &n.artist, &n.title)?);
+        if to != t.path {
+            moves.push(Rename { id: n.id, from: t.path, to });
+        }
+    }
+    let (done, failed) = with_db(&core, |db| db.rename(moves))?;
+    if !done.is_empty() {
+        renamed(&app, &core, &done)?;
+    }
+    Ok(Renamed { count: done.len(), failed })
+}
+
+/// Arquivos mudaram de nome pelo app: atualiza a memória, a interface e o controle de mídia.
+fn renamed(app: &AppHandle, core: &Core, files: &[Rename]) -> Res<()> {
+    {
+        let mut lib = core.lib.write().unwrap();
+        for m in files {
+            if let Some(t) = lib.tracks.get_mut(&m.id) {
+                t.path.clone_from(&m.to); // assim a duração e a capa já lidas continuam valendo
+            }
+        }
+    }
+    reload(app)?;
+    *core.last.lock().unwrap() = None; // o título da música atual pode ter mudado
+    core.send(Cmd::Sync);
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -1012,7 +1118,8 @@ pub fn run() {
             load, player, cover_color, read_only, edit, undo, rescan, add_files, prefs, set_prefs,
             lyrics_of, lyrics_search, lyrics_use, lyrics_write, lyrics_pick, fullscreen,
             editor_open, editor_text, editor_paste, editor_save, editor_export, editor_dirty, quit,
-            settings, folder_add, folder_remove, folder_sub, open_backups
+            settings, folder_add, folder_remove, folder_sub, open_backups,
+            organize, set_distinct, keep_only, name_check, rename_songs
         ])
         .setup(setup)
         .on_window_event(|window, event| match event {

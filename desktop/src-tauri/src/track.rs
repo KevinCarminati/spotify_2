@@ -53,6 +53,32 @@ pub fn parse_name(stem: &str) -> (String, String, String) {
     }
 }
 
+/// Nome do arquivo com outro artista e título, mantendo o número do começo (`build_filename` no
+/// Python). Recusa o que o app leria de outro jeito depois.
+pub fn file_name(t: &Track, artist: &str, title: &str) -> Result<String, String> {
+    let clean = |s: &str| {
+        let s: String = s.chars().filter(|c| !c.is_control() && !r#"<>:"/\|?*"#.contains(*c)).collect();
+        s.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let (artist, title) = (clean(artist), clean(title));
+    if title.is_empty() {
+        return Err("digite o título da música".into());
+    }
+    let song = if artist.is_empty() { title.clone() } else { format!("{artist} - {title}") };
+    let stem = if t.num.is_empty() { song } else { format!("{} - {song}", t.num) };
+    if parse_name(&stem) != (t.num.clone(), artist, title) {
+        return Err("o traço entre espaços separa o artista do título; use só o que o app coloca".into());
+    }
+    let name = match t.path.extension() {
+        Some(e) => format!("{stem}.{}", e.to_string_lossy()),
+        None => stem,
+    };
+    if name.encode_utf16().count() > 200 {
+        return Err("o nome ficou comprido demais".into());
+    }
+    Ok(name)
+}
+
 pub fn is_audio(path: &Path) -> bool {
     path.extension()
         .map(|e| e.to_string_lossy().to_lowercase())
@@ -103,5 +129,16 @@ mod tests {
         assert_eq!(p("12-Só título"), "12||Só título");
         assert_eq!(p("20 Min"), "||20 Min");
         assert_eq!(p("0034 - ¥$, Ye - FRIED"), "0034|¥$, Ye|FRIED");
+    }
+
+    #[test]
+    fn nome_do_arquivo() {
+        let n = |file: &str, a, t| file_name(&Track::new("x".into(), file.into()), a, t).unwrap_or_else(|_| "erro".into());
+        assert_eq!(n("0016 - Playboi carti - 2024.MP3", "Playboi Carti", " 20:24? "), "0016 - Playboi Carti - 2024.MP3");
+        assert_eq!(n("a.flac", "", "Só  título"), "Só título.flac");
+        assert_eq!(n("a.mp3", "A", "Nome - Ao Vivo"), "A - Nome - Ao Vivo.mp3");
+        for (a, t) in [("A", " ?"), ("A - B", "C"), ("", "20 - Min"), ("", "A - B"), ("A", &"x".repeat(200))] {
+            assert_eq!(n("a.mp3", a, t), "erro", "{a}|{t}");
+        }
     }
 }

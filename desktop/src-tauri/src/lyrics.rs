@@ -46,7 +46,8 @@ pub fn lyrics_path(audio: &Path) -> PathBuf {
 pub fn translation_path(audio: &Path, lang: &str) -> PathBuf {
     audio.with_extension(format!("{lang}.lrc"))
 }
-fn companions(audio: &Path) -> Vec<PathBuf> {
+/// A letra e as traduções que uma música pode ter.
+pub fn companions(audio: &Path) -> Vec<PathBuf> {
     let langs = LANGS.iter().map(|(k, _)| translation_path(audio, k));
     std::iter::once(lyrics_path(audio)).chain(langs).collect()
 }

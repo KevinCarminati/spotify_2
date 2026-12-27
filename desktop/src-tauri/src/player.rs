@@ -39,6 +39,9 @@ pub enum Cmd {
     Listen { id: String, pos: f64 },
     /// Editor aberto: no fim da música, para em vez de passar para a próxima.
     Hold { on: bool },
+    /// Repetidas que saíram: `keep` toma o lugar delas na fila.
+    #[serde(skip)]
+    Replace { gone: Vec<String>, keep: String },
     /// Repete os eventos com o estado atual (a interface acabou de abrir ou voltou).
     #[serde(skip)]
     Sync,
@@ -405,6 +408,24 @@ impl Engine {
                 }
             }
             Cmd::Hold { on } => self.hold = on,
+            Cmd::Replace { gone, keep } => {
+                let current = self.queue.current().is_some_and(|i| gone.contains(&i.id));
+                for i in self.queue.items.iter_mut().filter(|i| gone.contains(&i.id)) {
+                    i.id.clone_from(&keep);
+                }
+                if current {
+                    let playing = self.playing;
+                    self.unload(); // guarda a posição e solta o arquivo que saiu
+                    self.playing = false;
+                    self.duration = self.current_path().map_or(0.0, |p| covers::info(&p).duration);
+                    self.base = self.pos();
+                    if playing {
+                        self.resume();
+                    }
+                }
+                self.save_now();
+                self.emit_queue();
+            }
             Cmd::Sync => self.emit_queue(),
             Cmd::DeviceLost => {
                 // fone desconectado, por exemplo: continua na nova saída padrão

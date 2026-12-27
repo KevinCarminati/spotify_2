@@ -50,6 +50,27 @@ struct Snap {
     items: Vec<String>,
 }
 
+/// Arquivo que mudou (ou vai mudar) de nome.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rename {
+    pub id: String,
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
+enum Step {
+    List(Undo),
+    Names(Vec<Rename>),
+}
+
+/// O que foi desfeito.
+#[derive(Debug, PartialEq)]
+pub struct Undone {
+    pub label: String,
+    /// arquivos que voltaram ao nome antigo
+    pub files: Vec<Rename>,
+}
+
 struct Undo {
     list: String,
     label: String,
@@ -67,7 +88,7 @@ pub struct Done {
 pub struct Db {
     con: Connection,
     seen: String,
-    undo: Vec<Undo>,
+    undo: Vec<Step>,
     session: String,
 }
 
@@ -409,18 +430,157 @@ impl Db {
             return Err(p);
         }
         if let Some(u) = undo {
-            self.undo.push(u);
-            if self.undo.len() > UNDO_MAX {
-                self.undo.remove(0);
-            }
+            self.remember(Step::List(u));
         }
         Ok(done)
     }
 
+    fn remember(&mut self, step: Step) {
+        self.undo.push(step);
+        if self.undo.len() > UNDO_MAX {
+            self.undo.remove(0);
+        }
+    }
+
+    // ------------------------------------------------------------- arquivos
+    /// Renomeia arquivos (a letra e as traduções vão junto). Devolve os que mudaram e, dos outros,
+    /// o motivo. Erro = nada mudou.
+    pub fn rename(&mut self, moves: Vec<Rename>) -> Res<(Vec<Rename>, Vec<String>)> {
+        let (done, failed) = self.rename_files(moves)?;
+        if !done.is_empty() {
+            self.remember(Step::Names(done.clone()));
+        }
+        Ok((done, failed))
+    }
+
+    fn rename_files(&mut self, moves: Vec<Rename>) -> Res<(Vec<Rename>, Vec<String>)> {
+        let (mut done, mut failed) = (vec![], vec![]);
+        for m in moves {
+            match self.rename_one(&m) {
+                Ok(()) => done.push(m),
+                Err(why) => failed.push(format!("“{}”: {why}", m.from.file_name().unwrap_or_default().to_string_lossy())),
+            }
+        }
+        if done.is_empty() {
+            return Ok((done, failed));
+        }
+        let saved = self.write(|con, rev| {
+            for m in &done {
+                con.execute(
+                    "UPDATE tracks SET path = ?, pkey = ?, missing = 0, rev = ? WHERE id = ?",
+                    params![m.to.to_string_lossy(), norm(&m.to), rev, m.id],
+                )?;
+            }
+            set_meta(con, "lists_rev", &rev.to_string())?; // os caminhos das listas mudaram
+            Ok(true)
+        });
+        if let Err(e) = saved {
+            for m in done.iter().rev() {
+                if let Err(e) = std::fs::rename(&m.to, &m.from) {
+                    eprintln!("voltar o nome de {}: {e}", m.to.display());
+                }
+            }
+            return Err(e);
+        }
+        let pairs: Vec<_> = done.iter().map(|m| (m.from.clone(), m.to.clone())).collect();
+        crate::lyrics::follow(&pairs);
+        Ok((done, failed))
+    }
+
+    fn rename_one(&self, m: &Rename) -> Res<()> {
+        let now: Option<String> = self
+            .con
+            .query_row("SELECT path FROM tracks WHERE id = ?", [&m.id], |r| r.get(0))
+            .optional()
+            .map_err(msg)?;
+        if now.is_none_or(|p| norm(Path::new(&p)) != norm(&m.from)) || !m.from.is_file() {
+            return Err("o arquivo não está mais no lugar".into());
+        }
+        // mudar só maiúsculas dá o mesmo caminho para o Windows
+        let other = norm(&m.from) != norm(&m.to);
+        let taken = "SELECT 1 FROM tracks WHERE pkey = ? AND id != ?";
+        let taken = self.con.prepare(taken).and_then(|mut s| s.exists([&norm(&m.to), &m.id])).map_err(msg)?;
+        if taken || (other && m.to.exists()) {
+            return Err("já existe uma música com esse nome na pasta".into());
+        }
+        std::fs::rename(&m.from, &m.to).map_err(|e| format!("não foi possível renomear ({e})"))
+    }
+
+    /// Repetidas: `keep` toma o lugar de `gone` nas playlists e favoritas, e `gone` sai do banco e do
+    /// celular (como `erase_track` no Python). `files` recebe os caminhos e manda os arquivos para a
+    /// Lixeira; se falhar, o banco não muda.
+    pub fn replace(&mut self, keep: &str, gone: &[String], files: impl FnOnce(&Path, &[PathBuf]) -> Res<()>) -> Res<()> {
+        let path = |id: &str| -> Res<PathBuf> {
+            let p: Option<String> =
+                self.con.query_row("SELECT path FROM tracks WHERE id = ?", [id], |r| r.get(0)).optional().map_err(msg)?;
+            p.map(PathBuf::from).filter(|p| p.is_file()).ok_or_else(|| "o arquivo não está mais no lugar".into())
+        };
+        let (stays, leaving) = (path(keep)?, gone.iter().map(|id| path(id)).collect::<Res<Vec<_>>>()?);
+        if gone.is_empty() || gone.iter().any(|g| g == keep) {
+            return Err("escolha qual música fica".into());
+        }
+        files(&stays, &leaving)?;
+        self.write(|con, rev| {
+            let lists: Vec<String> = {
+                let mut st = con.prepare("SELECT DISTINCT playlist_id FROM items")?;
+                let rows = st.query_map([], |r| r.get(0))?;
+                rows.collect::<Result<_, _>>()?
+            };
+            for list in lists {
+                let have = items(con, &list)?;
+                let new = swap(&have, keep, gone);
+                if new != have {
+                    set_items(con, &list, &new, rev)?;
+                }
+            }
+            for id in gone {
+                con.execute("DELETE FROM tracks WHERE id = ?", [id])?;
+                con.execute(
+                    "INSERT INTO deleted (kind, id, rev) VALUES ('erased', ?, ?) \
+                     ON CONFLICT (kind, id) DO UPDATE SET rev = excluded.rev",
+                    params![id, rev],
+                )?;
+            }
+            set_meta(con, "uploads_rev", &rev.to_string())?;
+            set_meta(con, "lists_rev", &rev.to_string())?;
+            Ok(true)
+        })?;
+        // desfazer uma mudança antiga não pode trazer de volta uma música que não existe mais
+        for step in &mut self.undo {
+            match step {
+                Step::List(u) => {
+                    for s in [&mut u.before, &mut u.after].into_iter().flatten() {
+                        s.items = swap(&s.items, keep, gone);
+                    }
+                }
+                Step::Names(m) => m.retain(|m| !gone.contains(&m.id)),
+            }
+        }
+        self.undo.retain(|s| !matches!(s, Step::Names(m) if m.is_empty()));
+        Ok(())
+    }
+
     /// Desfaz a última mudança. Se a lista mudou por fora depois dela (pelo celular), só o que
     /// foi feito aqui volta atrás. Devolve o que foi desfeito.
-    pub fn undo(&mut self) -> Res<Option<String>> {
-        let Some(u) = self.undo.pop() else { return Ok(None) };
+    pub fn undo(&mut self) -> Res<Option<Undone>> {
+        let u = match self.undo.pop() {
+            None => return Ok(None),
+            Some(Step::List(u)) => u,
+            Some(Step::Names(moves)) => {
+                let back = moves.iter().rev().map(|m| Rename { id: m.id.clone(), from: m.to.clone(), to: m.from.clone() });
+                let (files, failed) = match self.rename_files(back.collect()) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        self.undo.push(Step::Names(moves)); // dá para tentar de novo
+                        return Err(e);
+                    }
+                };
+                return match failed.into_iter().next() {
+                    Some(why) if files.is_empty() => Err(format!("não foi possível voltar o nome de {why}")),
+                    _ => Ok(Some(Undone { label: "Corrigir nomes".into(), files })),
+                };
+            }
+        };
         let saved = self.write(|con, rev| {
             let now = snap(con, &u.list)?;
             match (&u.before, now) {
@@ -452,10 +612,10 @@ impl Db {
             Ok(true)
         });
         if let Err(e) = saved {
-            self.undo.push(u); // dá para tentar de novo
+            self.undo.push(Step::List(u)); // dá para tentar de novo
             return Err(e);
         }
-        Ok(Some(u.label))
+        Ok(Some(Undone { label: u.label, files: vec![] }))
     }
 
     /// Sessão do PC, no formato do app em Python: o celular oferece "continuar de onde parou no
@@ -551,6 +711,20 @@ fn free_name(con: &Connection, name: &str, except: &str) -> rusqlite::Result<Res
     Ok(if taken { Err("já existe uma playlist com esse nome".into()) } else { Ok(clean) })
 }
 
+/// `keep` no lugar da primeira de `gone`; se já estava na lista, as outras só saem.
+fn swap(have: &[String], keep: &str, gone: &[String]) -> Vec<String> {
+    let mut there = have.iter().any(|t| t == keep);
+    let mut out = vec![];
+    for t in have {
+        if !gone.contains(t) {
+            out.push(t.clone());
+        } else if !std::mem::replace(&mut there, true) {
+            out.push(keep.to_string());
+        }
+    }
+    out
+}
+
 fn moved(have: &[String], tracks: &[String], before: Option<&String>) -> Vec<String> {
     let set: HashSet<_> = tracks.iter().collect();
     let has: HashSet<_> = have.iter().collect();
@@ -598,7 +772,7 @@ pub fn audio_files(dir: &Path, sub: bool) -> Vec<PathBuf> {
 }
 
 /// (tamanho, sha1 de 16 KB do meio do arquivo), igual à do Python e do celular.
-fn fingerprint(path: &Path) -> Option<(i64, String)> {
+pub fn fingerprint(path: &Path) -> Option<(i64, String)> {
     let mut f = std::fs::File::open(path).ok()?;
     let size = f.metadata().ok()?.len();
     f.seek(SeekFrom::Start((size / 2).saturating_sub(FP_BYTES / 2))).ok()?;
@@ -753,6 +927,65 @@ mod tests {
         std::fs::write(f("0003 - A - Tres.mp3"), "tres").unwrap();
         d.relocate(&[]).unwrap();
         assert_eq!(miss(&d), 0, "o arquivo voltou");
+    }
+
+    #[test]
+    fn renomear_e_desfazer() {
+        let (mut d, dir) = db("nomes");
+        d.con.execute_batch("DELETE FROM items; DELETE FROM tracks;").unwrap();
+        let f = |n: &str| dir.join(n);
+        for n in ["1 - a - Um.mp3", "1 - a - Um.lrc", "2 - A - Dois.mp3", "3 - A - Tres.mp3"] {
+            std::fs::write(f(n), n).unwrap();
+        }
+        let files = ["1 - a - Um.mp3", "2 - A - Dois.mp3", "3 - A - Tres.mp3"].map(f);
+        let id = d.register(&files).unwrap();
+        let mv = |i: usize, to: &str| Rename { id: id[i].clone(), from: files[i].clone(), to: f(to) };
+        let real = || {
+            let mut n: Vec<_> = audio_files(&dir, false).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+            n.sort();
+            n.join("|")
+        };
+        // só maiúsculas; nome novo; nome que já existe
+        let (done, failed) = d.rename(vec![mv(0, "1 - A - Um.mp3"), mv(1, "2 - A - Dois!.mp3"), mv(2, "2 - A - Dois!.mp3")]).unwrap();
+        assert_eq!((done.len(), failed.len()), (2, 1));
+        assert_eq!(real(), "1 - A - Um.mp3|2 - A - Dois!.mp3|3 - A - Tres.mp3");
+        assert_eq!(d.register(&audio_files(&dir, false)).unwrap().len(), 3);
+        assert_eq!(d.tracks().unwrap().len(), 3, "continuam as mesmas músicas");
+        assert!(d.relocate(&[]).unwrap().is_empty() && !d.changed_outside());
+        assert_eq!(d.undo().unwrap().unwrap().files.len(), 2);
+        assert_eq!(real(), "1 - a - Um.mp3|2 - A - Dois.mp3|3 - A - Tres.mp3");
+        // a letra vai e volta
+        d.rename(vec![mv(0, "1 - A - Novo.mp3")]).unwrap();
+        assert!(f("1 - A - Novo.lrc").exists() && !f("1 - a - Um.lrc").exists());
+        std::fs::remove_file(f("1 - A - Novo.mp3")).unwrap();
+        assert!(d.undo().is_err(), "o arquivo sumiu");
+        assert_eq!(d.undo().unwrap(), None, "e não trava o desfazer");
+    }
+
+    #[test]
+    fn repetida_sai_e_a_outra_toma_o_lugar() {
+        let (mut d, dir) = db("troca");
+        for id in ids("abcdef") {
+            std::fs::write(dir.join(&id), &id).unwrap();
+            let p = dir.join(&id).to_string_lossy().into_owned();
+            d.con.execute("UPDATE tracks SET path = ?, pkey = ? WHERE id = ?", [&p, &p, &id]).unwrap();
+        }
+        d.edit(Edit::Add { list: s(FAVORITES), tracks: ids("cf") }).unwrap();
+        d.edit(Edit::Remove { list: s("p1"), tracks: ids("b") }).unwrap(); // p1 = acde
+        assert!(d.replace("f", &ids("c"), |_, _| Err("não deu".into())).is_err());
+        assert_eq!((list(&d, "p1"), list(&d, FAVORITES)), (s("acde"), s("cf")), "falhou: nada muda");
+        assert!(d.replace("f", &ids("f"), |_, _| panic!()).is_err());
+        d.replace("f", &ids("ce"), |k, g| {
+            assert_eq!((k.to_path_buf(), g.len()), (dir.join("f"), 2));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((list(&d, "p1"), list(&d, FAVORITES)), (s("afd"), s("f")));
+        let erased: i64 = d.con.query_row("SELECT count(*) FROM deleted WHERE kind = 'erased'", [], |r| r.get(0)).unwrap();
+        assert_eq!((erased, d.meta("uploads_rev")), (2, d.meta("rev")), "o celular apaga também");
+        d.undo().unwrap();
+        assert_eq!(list(&d, "p1"), "abfd", "desfazer não traz de volta a que saiu");
+        d.undo().unwrap();
     }
 
     #[test]
