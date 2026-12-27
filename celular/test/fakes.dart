@@ -1,0 +1,100 @@
+// Simulações usadas pelos testes: pasta de dados, player de áudio e sessão de áudio.
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:plugin_platform_interface/plugin_platform_interface.dart';
+
+class FakePaths extends PathProviderPlatform with MockPlatformInterfaceMixin {
+  final String dir;
+  FakePaths(this.dir);
+  @override
+  Future<String?> getApplicationSupportPath() async => dir;
+}
+
+class FakeAudio extends JustAudioPlatform with MockPlatformInterfaceMixin {
+  FakePlayer? last;
+  @override
+  Future<AudioPlayerPlatform> init(InitRequest request) async => last = FakePlayer(request.id);
+  @override
+  Future<DisposePlayerResponse> disposePlayer(DisposePlayerRequest request) async => DisposePlayerResponse();
+  @override
+  Future<DisposeAllPlayersResponse> disposeAllPlayers(DisposeAllPlayersRequest request) async => DisposeAllPlayersResponse();
+}
+
+/// "Toca" qualquer arquivo, sem som, com 3 minutos.
+class FakePlayer extends AudioPlayerPlatform {
+  FakePlayer(super.id);
+  final _events = StreamController<PlaybackEventMessage>.broadcast();
+  var _pos = Duration.zero;
+  static const total = Duration(minutes: 3);
+
+  void _emit(ProcessingStateMessage s) => _events.add(PlaybackEventMessage(
+      processingState: s, updateTime: DateTime.now(), updatePosition: _pos, bufferedPosition: total, duration: total,
+      icyMetadata: null, currentIndex: 0, androidAudioSessionId: null));
+
+  /// A música chegou ao fim.
+  void finish() {
+    _pos = total;
+    _emit(ProcessingStateMessage.completed);
+  }
+
+  @override
+  Stream<PlaybackEventMessage> get playbackEventMessageStream => _events.stream;
+  @override
+  Future<LoadResponse> load(LoadRequest r) async {
+    _pos = r.initialPosition ?? Duration.zero;
+    _emit(ProcessingStateMessage.ready);
+    return LoadResponse(duration: total);
+  }
+
+  @override
+  Future<PlayResponse> play(PlayRequest r) async => PlayResponse();
+  @override
+  Future<PauseResponse> pause(PauseRequest r) async => PauseResponse();
+  @override
+  Future<SeekResponse> seek(SeekRequest r) async {
+    _pos = r.position ?? Duration.zero;
+    _emit(ProcessingStateMessage.ready);
+    return SeekResponse();
+  }
+
+  @override
+  Future<SetVolumeResponse> setVolume(SetVolumeRequest r) async => SetVolumeResponse();
+  @override
+  Future<SetSpeedResponse> setSpeed(SetSpeedRequest r) async => SetSpeedResponse();
+  @override
+  Future<SetPitchResponse> setPitch(SetPitchRequest r) async => SetPitchResponse();
+  @override
+  Future<SetSkipSilenceResponse> setSkipSilence(SetSkipSilenceRequest r) async => SetSkipSilenceResponse();
+  @override
+  Future<SetLoopModeResponse> setLoopMode(SetLoopModeRequest r) async => SetLoopModeResponse();
+  @override
+  Future<SetShuffleModeResponse> setShuffleMode(SetShuffleModeRequest r) async => SetShuffleModeResponse();
+  @override
+  Future<SetShuffleOrderResponse> setShuffleOrder(SetShuffleOrderRequest r) async => SetShuffleOrderResponse();
+  @override
+  Future<SetAndroidAudioAttributesResponse> setAndroidAudioAttributes(SetAndroidAudioAttributesRequest r) async =>
+      SetAndroidAudioAttributesResponse();
+  @override
+  Future<SetAutomaticallyWaitsToMinimizeStallingResponse> setAutomaticallyWaitsToMinimizeStalling(
+          SetAutomaticallyWaitsToMinimizeStallingRequest r) async =>
+      SetAutomaticallyWaitsToMinimizeStallingResponse();
+  @override
+  Future<DisposeResponse> dispose(DisposeRequest r) async => DisposeResponse();
+}
+
+FakeAudio fakeAudio() {
+  final audio = FakeAudio();
+  JustAudioPlatform.instance = audio;
+  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  for (final name in ['com.ryanheise.audio_session', 'com.ryanheise.android_audio_manager', 'flutter.baseflow.com/permissions/methods']) {
+    messenger.setMockMethodCallHandler(MethodChannel(name), (_) async => null);
+  }
+  return audio;
+}
+
+Map<String, dynamic> song(String id, String artist, String title, {bool lyrics = false, bool cover = false, double duration = 180}) =>
+    {'id': id, 'title': title, 'artist': artist, 'ext': 'mp3', 'size': 10, 'duration': duration, 'lyrics': lyrics, 'cover': cover};

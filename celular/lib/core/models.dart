@@ -50,6 +50,8 @@ class Track {
 
   Track copyWith({
     String? id,
+    String? title,
+    String? artist,
     double? duration,
     bool? missing,
     bool? own,
@@ -61,8 +63,8 @@ class Track {
   }) =>
       Track(
         id: id ?? this.id,
-        title: title,
-        artist: artist,
+        title: title ?? this.title,
+        artist: artist ?? this.artist,
         number: number,
         ext: ext,
         size: size,
@@ -133,7 +135,7 @@ class Playlist {
 
   Playlist copyWith({String? name, List<String>? tracks}) =>
       Playlist(id: id, name: name ?? this.name, kind: kind, tracks: tracks ?? this.tracks);
-  String get label => isFavorites ? 'Músicas curtidas' : name;
+  String get label => isFavorites ? 'Favoritas' : name;
 
   factory Playlist.fromJson(Map<String, dynamic> j) => Playlist(
         id: j['id'] as String,

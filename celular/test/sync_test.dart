@@ -172,7 +172,7 @@ void main() {
       expect(pls['Favoritas']['tracks'], [fresh]);
       expect(pls.containsKey('Do PC'), isTrue);
       // e o celular agora vê o PC + o que era dele
-      expect(repo.playlists.map((p) => p.label), containsAll(['Do PC', 'Minha', 'Músicas curtidas']));
+      expect(repo.playlists.map((p) => p.label), containsAll(['Do PC', 'Minha', 'Favoritas']));
       expect(repo.playlist(pl)!.tracks, [sameNow, fresh]);
       expect(repo.library, containsAll([sameNow, fresh]));
       expect(repo.library.toSet().length, repo.library.length); // sem repetir

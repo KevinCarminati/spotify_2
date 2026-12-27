@@ -7,18 +7,19 @@ import 'core/repo.dart';
 late final Repo repo;
 late final PlayerHandler player;
 
-/// Cores (as mesmas do tema escuro do app do PC).
+/// Cores (as mesmas do app novo do PC: âmbar sobre cinza-escuro neutro).
 class C {
   static const bg = Color(0xFF121212);
   static const surface = Color(0xFF1F1F1F);
-  static const card = Color(0xFF2A2A2A);
+  static const card = Color(0xFF242424);
   static const cardHi = Color(0xFF3A3A3A);
-  static const fg = Color(0xFFFFFFFF);
-  static const sub = Color(0xFFB3B3B3);
-  static const dim = Color(0xFF6A6A6A);
-  static const accent = Color(0xFF1DB954);
-  static const accentHi = Color(0xFF1ED760);
-  static const header = Color(0xFF1F4D34);
+  static const fg = Color(0xFFF5F5F5);
+  static const sub = Color(0xFFABABAB);
+  static const dim = Color(0xFF858585);
+  static const accent = Color(0xFFF5A524);
+  static const ink = Color(0xFF1B1204); // texto sobre o âmbar
+  static const red = Color(0xFFE2604F); // favoritas
+  static const danger = Color(0xFFFF8A7A);
 }
 
 ThemeData buildTheme() {
@@ -29,7 +30,7 @@ ThemeData buildTheme() {
       primary: C.accent,
       secondary: C.accent,
       surface: C.bg,
-      onPrimary: Colors.black,
+      onPrimary: C.ink,
       onSurface: C.fg,
     ),
     appBarTheme: const AppBarTheme(
@@ -41,7 +42,7 @@ ThemeData buildTheme() {
     textTheme: base.textTheme.apply(bodyColor: C.fg, displayColor: C.fg),
     sliderTheme: const SliderThemeData(
       activeTrackColor: C.fg,
-      inactiveTrackColor: C.cardHi,
+      inactiveTrackColor: Colors.white24,
       thumbColor: C.fg,
       overlayColor: Color(0x22FFFFFF),
       trackHeight: 3,
@@ -49,13 +50,19 @@ ThemeData buildTheme() {
       overlayShape: RoundSliderOverlayShape(overlayRadius: 14),
     ),
     snackBarTheme: const SnackBarThemeData(
-      backgroundColor: C.card,
-      contentTextStyle: TextStyle(color: C.fg),
+      backgroundColor: C.fg,
+      contentTextStyle: TextStyle(color: Color(0xFF141414)),
+      actionTextColor: Color(0xFF8A5200),
       behavior: SnackBarBehavior.floating,
     ),
-    dividerColor: C.card,
+    dividerTheme: const DividerThemeData(color: Colors.white12),
+    dialogTheme: DialogThemeData(
+      backgroundColor: C.card,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      titleTextStyle: const TextStyle(fontSize: 19, fontWeight: FontWeight.w600, color: C.fg),
+    ),
     switchTheme: SwitchThemeData(
-      thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? C.fg : C.sub),
+      thumbColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? C.ink : C.sub),
       trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? C.accent : C.card),
     ),
   );
@@ -84,8 +91,15 @@ String fmtBytes(int b) {
   return '${(b / 1024).round()} KB';
 }
 
-void toast(BuildContext context, String msg) {
-  ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 3)));
-}
+/// Aviso rápido. Com [undo], ganha o botão "Desfazer".
+void toast(BuildContext context, String msg, {Future<void> Function()? undo}) =>
+    toastOn(ScaffoldMessenger.of(context), msg, undo: undo);
+
+void toastOn(ScaffoldMessengerState messenger, String msg, {Future<void> Function()? undo}) => messenger
+  ..hideCurrentSnackBar()
+  ..showSnackBar(SnackBar(
+    content: Text(msg),
+    persist: false,
+    duration: Duration(seconds: undo == null ? 3 : 5),
+    action: undo == null ? null : SnackBarAction(label: 'Desfazer', onPressed: () => undo()),
+  ));

@@ -14,6 +14,7 @@ import 'local.dart';
 import 'log.dart';
 import 'lrclib.dart';
 import 'models.dart';
+import 'text.dart';
 
 /// Dados do app: conexão com o PC, biblioteca, playlists e sessão.
 ///
@@ -151,6 +152,12 @@ class Repo extends ChangeNotifier {
       library = [for (final id in [..._pcLibrary, ...local.library]) if (seen.add(id)) id];
       playlists = applyChanges(_pcPlaylists, local.changes);
     }
+    local.names.removeWhere((id, n) => tracks[id] != null && tracks[id]!.artist == n.$1 && tracks[id]!.title == n.$2);
+    local.names.forEach((id, n) {
+      final t = tracks[id];
+      if (t != null) tracks[id] = t.copyWith(artist: n.$1, title: n.$2);
+    });
+    playlists = [for (final p in playlists) _ordered(p)];
     final drop = local.pendingErase;
     if (drop.isNotEmpty) {
       library = [for (final id in library) if (!drop.contains(id)) id];
@@ -158,6 +165,28 @@ class Repo extends ChangeNotifier {
         for (final p in playlists) p.copyWith(tracks: [for (final id in p.tracks) if (!drop.contains(id)) id])
       ];
     }
+  }
+
+  /// A playlist na ordem feita no celular. As músicas que entraram depois ficam no fim.
+  Playlist _ordered(Playlist p) {
+    final order = local.order[p.id];
+    if (order == null) return p;
+    final have = p.tracks.toSet();
+    final mine = [for (final id in order) if (have.contains(id)) id];
+    final placed = mine.toSet();
+    return p.copyWith(tracks: [...mine, for (final id in p.tracks) if (!placed.contains(id)) id]);
+  }
+
+  /// Todas as músicas que estão em alguma lista.
+  List<Track> get everySong {
+    final seen = <String>{};
+    return resolve([...library, for (final p in playlists) ...p.tracks].where(seen.add));
+  }
+
+  /// Músicas que o artista fez ou de que participou.
+  List<String> songsOf(String artist) {
+    final key = fold(artist);
+    return [for (final t in everySong) if (artistsOf(t.artist).any((a) => fold(a) == key)) t.id];
   }
 
   // -------------------------------------------------------------- conexão
@@ -243,13 +272,15 @@ class Repo extends ChangeNotifier {
     final seen = <String>{};
     local.library = [for (final id in [..._pcLibrary, ...local.library]) if (all.containsKey(id) && seen.add(id)) id];
     local.playlists = [
-      for (final p in applyChanges(_pcPlaylists, local.changes))
+      for (final p in applyChanges(_pcPlaylists, local.changes).map(_ordered))
         p.copyWith(tracks: [for (final id in p.tracks) if (all.containsKey(id)) id])
     ];
     if (!local.playlists.any((p) => p.isFavorites)) {
       local.playlists.insert(0, Playlist(id: newId(), name: 'Músicas curtidas', kind: 'favorites', tracks: const []));
     }
     local.changes = [];
+    local.order = {}; // já aplicada acima
+    local.replaced = {}; // sem PC, é só a letra da música
     local.uploaded = {}; // num PC novo, tudo é conferido de novo
     await local.save();
     // o que sobrou no cache (músicas do PC que não ficaram) não serve mais
@@ -527,6 +558,45 @@ class Repo extends ChangeNotifier {
   }
 
   // ------------------------------------------------- playlists e favoritas
+  /// A ordem desta playlist foi feita no celular (não segue a do PC).
+  bool hasOwnOrder(String id) => local.order.containsKey(id);
+
+  /// Muda a ordem só neste celular: não é uma mudança para o PC.
+  Future<void> setOrder(String id, List<String> ids) async {
+    if (phoneOnly) {
+      local.playlists = [for (final p in local.playlists) p.id == id ? p.copyWith(tracks: ids) : p];
+    } else {
+      local.order[id] = ids;
+    }
+    await _saved();
+  }
+
+  Future<void> usePcOrder(String id) async {
+    local.order.remove(id);
+    await _saved();
+  }
+
+  Future<void> _saved() async {
+    await local.save();
+    _rebuild();
+    notifyListeners();
+  }
+
+  /// Corrige o nome da música no celular. No PC, muda na sincronização nova.
+  Future<void> renameTrack(String id, String artist, String title) async {
+    final own = local.tracks[id];
+    if (own != null && !_pcTracks.containsKey(id)) {
+      local.tracks[id] = own.copyWith(artist: artist, title: title);
+      local.names.remove(id);
+    } else {
+      local.names[id] = (artist, title);
+    }
+    await _saved();
+  }
+
+  /// Nomes e letras trocadas que o servidor atual do PC ainda não aceita.
+  int get waitingNewSync => phoneOnly ? 0 : local.names.length + local.replaced.length;
+
   /// Registra uma mudança: no modo só celular vai direto para as playlists; com o PC fica
   /// guardada em [LocalData.changes] (aplicada por cima do PC e enviada na sincronização).
   Future<void> _change(Change c) async {
@@ -550,13 +620,40 @@ class Repo extends ChangeNotifier {
   Future<void> renamePlaylist(String id, String name) =>
       _change(Change('rename', id, name: name.trim(), at: nowSec()));
 
-  Future<void> deletePlaylist(String id) => _change(Change('delete', id, at: nowSec()));
+  /// Devolve como desfazer.
+  Future<Future<void> Function()> deletePlaylist(String id) => _undoable(Change('delete', id, at: nowSec()));
+
+  /// Faz a mudança e devolve como voltar atrás: se ela ainda não foi para o PC, é só esquecê-la;
+  /// se já foi, manda a contrária.
+  Future<Future<void> Function()> _undoable(Change c) async {
+    final before = playlist(c.list);
+    final at = local.playlists.indexWhere((p) => p.id == c.list);
+    await _change(c);
+    return () async {
+      if (before == null) return;
+      if (phoneOnly) {
+        final now = local.playlists.indexWhere((p) => p.id == c.list);
+        if (now >= 0) {
+          local.playlists[now] = before;
+        } else {
+          local.playlists.insert(at.clamp(0, local.playlists.length), before);
+        }
+      } else if (_syncing || !local.changes.remove(c)) {
+        if (c.op == 'delete') local.changes.add(Change('create', c.list, name: before.name, at: nowSec()));
+        final back = c.op == 'delete' ? before.tracks : [for (final id in before.tracks) if (c.tracks.contains(id)) id];
+        if (back.isNotEmpty) local.changes.add(Change('add', c.list, tracks: back, at: nowSec()));
+      }
+      await _saved();
+      _scheduleSync();
+    };
+  }
 
   Future<void> addToPlaylist(String id, List<String> ids) =>
       _change(Change('add', id, tracks: ids, at: nowSec()));
 
-  Future<void> removeFromPlaylist(String id, List<String> ids) =>
-      _change(Change('remove', id, tracks: ids, at: nowSec()));
+  /// Devolve como desfazer.
+  Future<Future<void> Function()> removeFromPlaylist(String id, List<String> ids) =>
+      _undoable(Change('remove', id, tracks: ids, at: nowSec()));
 
   bool isFavorite(String trackId) => favorites?.tracks.contains(trackId) ?? false;
 
@@ -598,16 +695,17 @@ class Repo extends ChangeNotifier {
           if (!local.uploaded.contains(t.id) && !local.refused.contains(t.id) && cache.has(t)) t
       ];
   int get pendingChanges => local.changes.length;
-  int get pendingLyrics => local.pendingLyrics.length;
+  int get pendingLyrics => local.pendingLyrics.difference(local.replaced).length;
   bool get hasPending =>
-      toUpload.isNotEmpty || local.changes.isNotEmpty || local.pendingLyrics.isNotEmpty || local.pendingErase.isNotEmpty;
+      toUpload.isNotEmpty || local.changes.isNotEmpty || pendingLyrics > 0 || local.pendingErase.isNotEmpty;
   bool get syncBusy => _syncing || (_syncTimer?.isActive ?? false);
 
-  /// Sincroniza daqui a pouco (depois de uma mudança; várias seguidas viram uma só).
+  /// Sincroniza daqui a pouco (depois de uma mudança; várias seguidas viram uma só). Espera o
+  /// tempo do aviso "Desfazer".
   void _scheduleSync() {
     if (phoneOnly || api == null || !online) return;
     _syncTimer?.cancel();
-    _syncTimer = Timer(const Duration(seconds: 2), () => unawaited(sync()));
+    _syncTimer = Timer(const Duration(seconds: 6), () => unawaited(sync()));
   }
 
   /// Envia ao PC o que é novo no celular e, se mandou algo, lê tudo do PC de novo.
@@ -699,7 +797,7 @@ class Repo extends ChangeNotifier {
         }
         try {
           final r = await a.upload(
-              '/api/tracks/${t.id}/upload?name=${Uri.encodeQueryComponent(uploadName(t))}', cache.audioFile(t));
+              '/api/tracks/${t.id}/upload?name=${Uri.encodeQueryComponent(uploadName(tracks[t.id] ?? t))}', cache.audioFile(t));
           final pc = r is Map ? r['id'] : null;
           await _adopt(t.id, pc is String ? pc : t.id);
           await local.save();
@@ -761,9 +859,13 @@ class Repo extends ChangeNotifier {
     local.changes = [
       for (final c in local.changes) Change(c.op, c.list, name: c.name, tracks: [for (final id in c.tracks) m(id)], at: c.at)
     ];
-    for (final set in [local.phoneLyrics, local.pendingLyrics]) {
+    for (final set in [local.phoneLyrics, local.pendingLyrics, local.replaced]) {
       if (set.remove(from)) set.add(to);
     }
+    local.order = {for (final e in local.order.entries) e.key: dedup(e.value)};
+    final name = local.names.remove(from), shift = local.shift.remove(from);
+    if (name != null) local.names[to] = name;
+    if (shift != null) local.shift[to] = shift;
     await cache.renameId(from, to);
     final s = phoneSession;
     if (s != null && (s.current == from || s.queue.contains(from))) {
@@ -782,6 +884,7 @@ class Repo extends ChangeNotifier {
   Future<bool> _pushLyrics(Api a) async {
     var sent = false;
     for (final id in [...local.pendingLyrics]) {
+      if (local.replaced.contains(id)) continue; // este servidor não troca a letra do PC
       // a música precisa estar no PC (as do celular vão antes, em _uploadTracks)
       if (!_pcTracks.containsKey(id) && !local.uploaded.contains(id)) continue;
       final f = cache.phoneLyricsFile(id);
@@ -815,7 +918,7 @@ class Repo extends ChangeNotifier {
     await a.sendJson('POST', '/api/playlists/changes', {'changes': [for (final c in batch) c.toJson()]});
     // tira só as enviadas (outras podem ter chegado enquanto isso) e já aplica sobre a cópia
     // do PC, para nada sumir da tela se a leitura seguinte falhar
-    local.changes = local.changes.sublist(batch.length);
+    local.changes = [for (final c in local.changes) if (!batch.contains(c)) c];
     _pcPlaylists = applyChanges(_pcPlaylists, batch);
     await local.save();
     await _saveSnapshot();
@@ -891,9 +994,11 @@ class Repo extends ChangeNotifier {
     local.playlists = [
       for (final p in local.playlists) p.copyWith(tracks: [for (final x in p.tracks) if (x != id) x])
     ];
-    for (final set in [local.uploaded, local.refused, local.phoneLyrics, local.pendingLyrics]) {
+    for (final set in [local.uploaded, local.refused, local.phoneLyrics, local.pendingLyrics, local.replaced]) {
       set.remove(id);
     }
+    local.names.remove(id);
+    local.shift.remove(id);
     return fileGone;
   }
 
@@ -930,14 +1035,57 @@ class Repo extends ChangeNotifier {
   // ------------------------------------------------------------- letras
   /// Guarda a letra achada no LRCLIB. Conectado, ela vai para o PC na sincronização
   /// (gravada como .lrc ao lado da música); sem PC, fica pendente.
-  Future<void> saveFoundLyrics(Track t, String lrcText) async {
-    await cache.savePhoneLyrics(t.id, lrcText);
-    local.phoneLyrics.add(t.id);
-    local.pendingLyrics.add(t.id);
-    await local.save();
-    _rebuild();
-    notifyListeners();
+  /// Se a música já tinha letra, esta toma o lugar dela no celular. Devolve como desfazer.
+  Future<Future<void> Function()> saveFoundLyrics(Track t, String lrcText) async {
+    final id = t.id;
+    final before = await cache.phoneLyricsText(id);
+    final sets = [local.phoneLyrics, local.pendingLyrics, local.replaced];
+    final had = [for (final s in sets) s.contains(id)];
+    final shift = local.shift.remove(id); // era o ajuste da letra antiga
+    await cache.savePhoneLyrics(id, lrcText);
+    if (!phoneOnly && (_pcTracks[id]?.lyrics ?? false)) local.replaced.add(id);
+    local.phoneLyrics.add(id);
+    local.pendingLyrics.add(id);
+    await _saved();
     _scheduleSync();
+    return () async {
+      if (before != null) {
+        await cache.savePhoneLyrics(id, before);
+      } else {
+        await cache.dropPhoneLyrics(id);
+      }
+      for (final (i, s) in sets.indexed) {
+        had[i] ? s.add(id) : s.remove(id);
+      }
+      if (shift != null) local.shift[id] = shift;
+      await _saved();
+    };
+  }
+
+  /// A letra do PC foi trocada neste celular.
+  bool lyricsReplaced(String id) => local.replaced.contains(id);
+
+  /// Volta para a letra que veio do PC.
+  Future<void> usePcLyrics(String id) async {
+    await cache.dropPhoneLyrics(id);
+    for (final s in [local.phoneLyrics, local.pendingLyrics, local.replaced]) {
+      s.remove(id);
+    }
+    local.shift.remove(id);
+    await _saved();
+  }
+
+  /// Segundos que a letra foi adiantada neste celular.
+  double lyricsShift(String id) => local.shift[id] ?? 0;
+
+  Future<void> setLyricsShift(String id, double seconds) async {
+    final v = (seconds * 10).round() / 10;
+    if (v == 0) {
+      local.shift.remove(id);
+    } else {
+      local.shift[id] = v;
+    }
+    await _saved();
   }
 
   /// Busca a letra sozinho ao tocar (opção nas Configurações; desligada por padrão).
@@ -983,6 +1131,8 @@ class Repo extends ChangeNotifier {
   }
 
   Future<void> saveSession(Session s) => prefs.setString('sessao', jsonEncode(s.toJson()));
+
+  Future<void> clearSession() => prefs.remove('sessao');
 
   /// A sessão do PC é mais nova que a do celular e está numa música que dá para tocar.
   bool get pcSessionIsNewer {

@@ -164,7 +164,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               title: const Text('Buscar letra sozinho'),
               subtitle: const Text(
                   'Ao tocar uma música sem letra, o celular busca no LRCLIB e só guarda se tiver certeza '
-                  '(mesmo título, artista e duração). Para escolher você mesmo: player › Buscar letra.',
+                  '(mesmo título, artista e duração). Para escolher você mesmo: player › Letra.',
                   style: TextStyle(color: C.sub)),
             ),
 
@@ -325,7 +325,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         subtitle: Text(
           [
             if (repo.syncNote != null) repo.syncNote!,
-            'O que você adiciona ou muda no celular (músicas, letras, playlists e curtidas) vai para o PC, '
+            if (repo.waitingNewSync > 0)
+              '${plural(repo.waitingNewSync, 'nome corrigido ou letra trocada fica', 'nomes corrigidos ou letras trocadas ficam')} '
+                  'só neste celular até a sincronização nova chegar.',
+            'O que você adiciona ou muda no celular (músicas, letras, playlists e favoritas) vai para o PC, '
                 'que fica sendo o backup; o que é novo no PC vem para cá.',
           ].join('\n'),
           style: TextStyle(color: repo.syncNote != null ? const Color(0xFFF5C542) : C.sub),
@@ -358,7 +361,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       builder: (c) => AlertDialog(
         title: const Text('Conectar a um PC?'),
         content: Text('Depois de conectar, ${plural(n, 'a música', 'as $n músicas')} do celular, as playlists, '
-            'as curtidas e as letras vão para o PC (as músicas entram na pasta escolhida no app do PC, '
+            'as favoritas e as letras vão para o PC (as músicas entram na pasta escolhida no app do PC, '
             'em Configurações › Celular). As músicas do PC também passam a aparecer aqui. '
             'Músicas que o PC já tem não são enviadas de novo.'),
         actions: [
@@ -377,7 +380,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       context: context,
       builder: (c) => AlertDialog(
         title: const Text('Esquecer o PC?'),
-        content: Text('As músicas baixadas passam a ser do celular, com as playlists e as curtidas. '
+        content: Text('As músicas baixadas passam a ser do celular, com as playlists e as favoritas. '
             '${n > 0 ? '${plural(n, 'música não está baixada e vai sair', 'músicas não estão baixadas e vão sair')} '
                 'da biblioteca e das playlists (para manter, escolha "Tudo" em Músicas no celular e espere baixar). ' : ''}'
             'No PC nada muda.'),
@@ -433,7 +436,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         CheckboxListTile(
           value: cache.chosen.contains(p.id),
           activeColor: C.accent,
-          checkColor: Colors.black,
+          checkColor: C.ink,
           title: Text(p.label),
           subtitle: Text(plural(p.tracks.length, 'música', 'músicas'), style: const TextStyle(color: C.sub)),
           onChanged: (v) {

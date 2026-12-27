@@ -1,0 +1,315 @@
+// Abre o app inteiro com músicas de exemplo, usa as telas e guarda uma foto de cada uma em
+// _testes/celular_flutter/telas/. Rodar em celular/: flutter test test/telas_test.dart
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:spotify2_celular/app.dart';
+import 'package:spotify2_celular/core/player.dart';
+import 'package:spotify2_celular/core/repo.dart';
+import 'package:spotify2_celular/main.dart';
+import 'package:spotify2_celular/ui/nav.dart';
+import 'package:spotify2_celular/ui/player_screen.dart';
+import 'package:spotify2_celular/ui/widgets.dart';
+
+import 'fakes.dart';
+
+const names = [
+  ['Future, Juice WRLD', 'Fine China'], ['Future, Juice WRLD', 'No Issue'], ['Juice WRLD', 'Lucid Dreams'],
+  ['Juice WRLD', 'All Girls Are The Same'], ['Juice WRLD', 'Black & White'], ['Future, Metro Boomin, Kendrick Lamar', 'Like That'],
+  ['Kendrick Lamar', 'Not Like Us'], ['Travis Scott', 'HYAENA'], ['The Weeknd, Playboi Carti', 'Timeless'],
+  ['Travis Scott, Playboi Carti', 'FE!N'], ['Drake', 'FAMILY MATTERS com um nome bem comprido para cortar'],
+];
+
+void main() {
+  LiveTestWidgetsFlutterBinding.ensureInitialized().framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
+  late Directory dir;
+  final shots = Directory('../_testes/celular_flutter/telas');
+  final root = GlobalKey();
+
+  setUpAll(() async {
+    const fonts = 'C:/flutter/bin/cache/artifacts/material_fonts';
+    Future<void> font(String family, List<String> files) async {
+      final l = FontLoader(family);
+      for (final f in files) {
+        l.addFont(File('$fonts/$f').readAsBytes().then((b) => ByteData.sublistView(b)));
+      }
+      await l.load();
+    }
+
+    await font('Roboto', ['roboto-regular.ttf', 'roboto-medium.ttf', 'roboto-bold.ttf']);
+    await font('MaterialIcons', ['materialicons-regular.otf']);
+    await shots.create(recursive: true);
+    dir = await (await Directory('../_testes/celular_flutter').create(recursive: true)).createTemp('telas_');
+    PathProviderPlatform.instance = FakePaths(dir.path);
+    fakeAudio();
+    FlutterSecureStorage.setMockInitialValues({'pc.token': 'x'});
+    SharedPreferences.setMockInitialValues({'pc.url': 'http://127.0.0.1:1', 'cache.ouvidas': '{"t2":5,"t8":4,"t4":3}'});
+    await File('${dir.path}/biblioteca.json').writeAsString(jsonEncode({
+      'tracks': [
+        for (final (i, n) in names.indexed)
+          song('t$i', n[0], n[1], lyrics: i == 0 || i == 2, cover: i.isEven, duration: 150.0 + i * 13)
+      ],
+      'library': [for (var i = 0; i < names.length; i++) 't$i'],
+      'playlists': [
+        {'id': 'favoritas', 'name': '', 'kind': 'favorites', 'tracks': ['t2', 't6']},
+        {'id': 'p1', 'name': 'Treino', 'kind': 'playlist', 'tracks': ['t5', 't6', 't7', 't0', 't3']},
+        {'id': 'p2', 'name': 'Noite', 'kind': 'playlist', 'tracks': ['t8', 't2']},
+      ],
+      'synced': 1,
+    }));
+    for (final s in ['musicas', 'letras', 'capas']) {
+      await Directory('${dir.path}/$s').create();
+    }
+    for (var i = 0; i < names.length; i++) {
+      if (i != 9) await File('${dir.path}/musicas/t$i.mp3').writeAsString('x');
+      if (i.isEven) await File('../_testes/desktop/capas/${i * 2 + 1}.jpg').copy('${dir.path}/capas/t$i');
+    }
+    for (final i in [0, 2]) {
+      await File('${dir.path}/letras/t$i.json').writeAsString(jsonEncode({
+        'synced': true, 'offset': 0,
+        'lines': [for (var k = 0; k < 30; k++) {'t': k * 5 + 1, 'text': 'Frase número ${k + 1} da letra'}],
+        'translations': {
+          'pt': {'name': 'Português', 'lines': [for (var k = 0; k < 30; k++) 'Tradução ${k + 1}'], 'stale': false},
+          'es': {'name': 'Espanhol', 'lines': [for (var k = 0; k < 30; k++) 'Traducción ${k + 1}'], 'stale': false},
+        },
+      }));
+    }
+    repo = await Repo.open();
+    player = PlayerHandler(repo);
+  });
+
+  tearDownAll(() async {
+    player.dispose();
+    await dir.delete(recursive: true);
+  });
+
+  testWidgets('usa o app inteiro', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    Future<void> wait([int ms = 450]) async {
+      await tester.pump();
+      await tester.pump(Duration(milliseconds: ms));
+      await tester.pump();
+    }
+
+    Future<void> shot(String name) async {
+      await wait();
+      final img = await (root.currentContext!.findRenderObject() as RenderRepaintBoundary).toImage(pixelRatio: 1.5);
+      final png = await img.toByteData(format: ui.ImageByteFormat.png);
+      await File('${shots.path}/$name.png').writeAsBytes(png!.buffer.asUint8List());
+    }
+
+    Future<void> tap(Finder f) async {
+      await tester.tap(f.hitTestable().first, warnIfMissed: false);
+      await wait();
+    }
+
+    Finder inSheet(String s) => find.text(s).last;
+    Future<void> back() async {
+      await tester.binding.handlePopRoute();
+      await wait();
+    }
+
+    await tester.pumpWidget(RepaintBoundary(key: root, child: const SpotifyApp()));
+    await wait(900);
+    await shot('01-inicio');
+    expect(find.text('Ouvidas recentemente'), findsOneWidget);
+
+    // playlist: tocar, ordenar, mudar a ordem
+    await tap(find.text('Treino'));
+    await shot('02-playlist');
+    await tap(find.text('Ordenar'));
+    await shot('03-ordenar');
+    await tap(inSheet('Título'));
+    expect(tester.widget<TrackTile>(find.byType(TrackTile).first).track.title, 'All Girls Are The Same');
+    await tap(find.text('Título'));
+    await tap(inSheet('Ordem da lista'));
+    await tap(find.text('Like That'));
+    expect((player.current.value!.id, player.player.playing), ('t5', true));
+    await tap(find.byTooltip('Opções da playlist'));
+    await tap(find.text('Mudar a ordem'));
+    final from = tester.getCenter(find.byIcon(Icons.drag_handle).first);
+    final g = await tester.startGesture(from);
+    await wait(100);
+    for (var i = 0; i < 8; i++) {
+      await g.moveBy(const Offset(0, 17));
+      await wait(30);
+    }
+    await shot('04-arrastar');
+    await g.up();
+    await wait(500);
+    await tap(find.text('Pronto'));
+    expect(repo.playlist('p1')!.tracks, ['t6', 't7', 't5', 't0', 't3']);
+    expect(repo.hasPending, isFalse, reason: 'a ordem não vai para o PC');
+    await tap(find.byTooltip('Opções da playlist'));
+    expect(find.text('Usar a ordem do PC'), findsOneWidget);
+    await back();
+
+    // escolher várias
+    await tester.longPress(find.text('HYAENA'));
+    await wait();
+    await tap(find.text('Not Like Us'));
+    await shot('05-varias');
+    expect(selection.value!.ids, {'t7', 't6'});
+    await tap(find.byTooltip('Tirar desta playlist'));
+    expect((selection.value, repo.playlist('p1')!.tracks.length), (null, 3));
+    await shot('06-desfazer');
+    await tap(find.text('Desfazer'));
+    expect(repo.playlist('p1')!.tracks, ['t6', 't7', 't5', 't0', 't3']);
+    await tester.longPress(find.text('HYAENA'));
+    await wait();
+    await back(); // o voltar cancela a escolha, sem sair da tela
+    expect((selection.value, find.text('HYAENA').evaluate().length), (null, 1));
+
+    // menu da música e editar nome
+    await tap(find.byTooltip('Mais opções').at(1));
+    await shot('07-menu');
+    await tap(find.text('Editar nome'));
+    await tester.enterText(find.byType(TextField).last, ' ? ');
+    await tap(find.text('Salvar'));
+    expect(find.text('Digite o título da música.'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).last, 'Hyaena certa');
+    await shot('08-nome');
+    await tap(find.text('Salvar'));
+    expect(repo.tracks['t7']!.title, 'Hyaena certa');
+    await wait(3500); // o aviso some
+
+    // player
+    await player.playList(repo.resolve(['t0', 't2', 't6', 't8']), 0, source: 'Treino');
+    await wait();
+    await tap(find.byType(MiniPlayer));
+    await shot('09-player');
+    await tester.drag(find.byType(SwipeCover), const Offset(-220, 0));
+    await wait();
+    expect(player.current.value!.id, 't2');
+    await tester.drag(find.byType(SwipeCover), const Offset(220, 0));
+    await wait();
+    expect(player.current.value!.id, 't0');
+    await tap(find.byTooltip('Favoritar'));
+    expect(repo.isFavorite('t0'), isTrue);
+    await tap(find.text('Timer'));
+    await shot('10-timer');
+    await tap(find.text('Em 30 minutos'));
+    expect(player.sleep.value, isNotNull);
+    expect(find.textContaining('Até '), findsOneWidget);
+    player.setSleep(null);
+
+    // letra
+    await player.seek(const Duration(seconds: 52));
+    await tap(find.text('Letra'));
+    await wait(900);
+    await shot('11-letra');
+    expect(find.text('Tradução 11'), findsOneWidget);
+    await tester.drag(find.byType(SingleChildScrollView).last, const Offset(0, 200));
+    await wait();
+    expect(find.text('Voltar à frase atual'), findsOneWidget);
+    await tap(find.text('Voltar à frase atual'));
+    expect(find.text('Voltar à frase atual'), findsNothing);
+    await tap(find.byTooltip('Opções da letra'));
+    await tap(find.text('Adiantar 0,5 s'));
+    await shot('12-letra-opcoes');
+    expect(repo.lyricsShift('t0'), 0.5);
+    await tap(find.text('Tradução: Português'));
+    await tap(inSheet('Espanhol'));
+    expect(find.text('Traducción 11'), findsOneWidget);
+    await repo.saveFoundLyrics(repo.tracks['t0']!, '[00:50.00]Letra trocada');
+    await wait();
+    expect(find.text('Letra trocada'), findsOneWidget);
+    await tap(find.byTooltip('Opções da letra'));
+    await tap(find.text('Voltar à letra do PC'));
+    expect(find.text('Letra trocada'), findsNothing);
+    await player.skipToNext(); // t2: a tela acompanha a música
+    await player.skipToNext(); // t6: sem letra
+    await wait();
+    await shot('13-sem-letra');
+    expect(find.text('Buscar letra'), findsOneWidget);
+    await wait(3500);
+    await back();
+
+    // fila
+    await player.playList(repo.resolve(['t0', 't2', 't6', 't8', 't4']), 0, source: 'Treino');
+    await tap(find.text('Fila'));
+    await shot('14-fila');
+    final h = await tester.startGesture(tester.getCenter(find.byIcon(Icons.drag_handle).first));
+    await wait(100);
+    for (var i = 0; i < 5; i++) {
+      await h.moveBy(const Offset(0, 12));
+      await wait(30);
+    }
+    await h.up();
+    await wait(500);
+    expect(player.upcoming.map((e) => e.$2.id), ['t6', 't2', 't8', 't4']);
+    await tap(find.byTooltip('Tirar da fila'));
+    expect(player.upcoming.map((e) => e.$2.id), ['t2', 't8', 't4']);
+    await tap(find.text('Desfazer'));
+    expect(player.upcoming.length, 4);
+    await back();
+
+    // artista, a partir do player
+    final link = tester.getTopLeft(find.byType(ArtistLinks).last);
+    await tester.tapAt(link + const Offset(12, 8));
+    await wait(700);
+    await shot('15-artista');
+    expect((find.text('Artista').evaluate().length, find.text('Canta com').evaluate().length), (1, 1));
+    await tap(find.textContaining('Kendrick Lamar  '));
+    expect(find.text('2 músicas · 7 min'), findsOneWidget);
+    await back();
+    await back();
+
+    // busca
+    await tap(find.text('Buscar'));
+    await tester.enterText(find.byType(TextField).hitTestable(), 'juíce');
+    await shot('16-busca');
+    expect(find.text('Artistas'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).hitTestable(), 'xyz');
+    await wait();
+    expect(find.textContaining('Nada encontrado'), findsOneWidget);
+
+    // biblioteca: excluir playlist e desfazer
+    await tap(find.text('Biblioteca'));
+    await shot('17-biblioteca');
+    await tap(find.text('Noite'));
+    await tap(find.byTooltip('Opções da playlist'));
+    await tap(find.text('Excluir playlist'));
+    expect(repo.playlist('p2'), isNull);
+    await tap(find.text('Desfazer'));
+    expect(repo.playlist('p2')!.tracks, ['t8', 't2']);
+
+    // apagar a que está tocando
+    await tap(find.text('Todas as músicas'));
+    await player.playList(repo.resolve(['t4', 't6']), 0, source: 'x');
+    await wait();
+    await tester.longPress(find.text('Black & White').first);
+    await wait();
+    await tap(find.byTooltip('Apagar'));
+    await shot('18-apagar');
+    await tap(find.text('Apagar').last);
+    expect((repo.tracks['t4'], player.current.value!.id, player.player.playing), (null, 't6', true));
+    await back();
+
+    // telas menores e deitada
+    await wait(3500);
+    await tap(find.byType(MiniPlayer));
+    for (final (n, size) in [('19-pequena', const Size(320, 568)), ('20-deitada', const Size(740, 360))]) {
+      await tester.binding.setSurfaceSize(size);
+      await shot(n);
+    }
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    await back();
+    await tap(find.text('Início'));
+    await tap(find.text('Início')); // de novo: volta ao começo da aba
+    await shot('21-inicio-pequena');
+    await tap(find.byTooltip('Configurações'));
+    await shot('22-configuracoes');
+    await tester.drag(find.byType(Scrollable).last, const Offset(0, -1500));
+    await shot('23-configuracoes-fim');
+    await tester.pumpWidget(const SizedBox());
+  }, timeout: const Timeout(Duration(seconds: 100)));
+}

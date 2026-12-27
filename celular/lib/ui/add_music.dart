@@ -9,7 +9,7 @@ import 'edit_lists.dart';
 // "Adicionar músicas": pelo seletor de arquivos (o app copia) e pela pasta vigiada (as músicas
 // ficam onde estão).
 
-/// Menu do botão "+" em Sua biblioteca.
+/// Menu do botão "+" em Biblioteca.
 Future<void> showAddMenu(BuildContext context) async {
   final folder = repo.watchedFolder;
   final choice = await showModalBottomSheet<String>(

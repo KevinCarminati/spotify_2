@@ -1,0 +1,192 @@
+// Interface nova (seção 38 das notas): fila, ordem, nomes, letra trocada, desfazer, artistas e
+// timer. Rodar em celular/: flutter test test/interface_nova_test.dart
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:spotify2_celular/core/player.dart';
+import 'package:spotify2_celular/core/repo.dart';
+import 'package:spotify2_celular/core/text.dart';
+import 'package:spotify2_celular/core/tint.dart';
+
+import 'fakes.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory dir;
+  late FakeAudio audio;
+
+  setUp(() async {
+    dir = await (await Directory('../_testes/celular_flutter').create(recursive: true)).createTemp('nova_');
+    PathProviderPlatform.instance = FakePaths(dir.path);
+    audio = fakeAudio();
+  });
+  tearDown(() => dir.delete(recursive: true));
+
+  /// Conectado a um PC que não responde, com 6 músicas (a-f) baixadas e duas listas.
+  Future<Repo> open({bool fresh = true}) async {
+    if (fresh) {
+      FlutterSecureStorage.setMockInitialValues({'pc.token': 'x'});
+      SharedPreferences.setMockInitialValues({'pc.url': 'http://127.0.0.1:1'});
+      await File('${dir.path}/biblioteca.json').writeAsString(jsonEncode({
+        'tracks': [for (final id in 'abcdef'.split('')) song(id, 'Future, Juice WRLD', 'T$id', lyrics: id == 'a')],
+        'library': 'abcdef'.split(''),
+        'playlists': [
+          {'id': 'favoritas', 'name': '', 'kind': 'favorites', 'tracks': ['c']},
+          {'id': 'p', 'name': 'Rap', 'kind': 'playlist', 'tracks': 'abcde'.split('')},
+        ],
+        'synced': 1,
+      }));
+      for (final s in ['musicas', 'letras']) {
+        await Directory('${dir.path}/$s').create();
+      }
+      for (final id in 'abcdef'.split('')) {
+        await File('${dir.path}/musicas/$id.mp3').writeAsString('x');
+      }
+      await File('${dir.path}/letras/a.json').writeAsString(jsonEncode({
+        'synced': true, 'offset': 0, 'lines': [{'t': 1, 'text': 'do pc'}], 'translations': {},
+      }));
+    }
+    return Repo.open();
+  }
+
+  String ids(Repo r, String list) => r.playlist(list)!.tracks.join();
+
+  test('artistas e nomes', () {
+    expect(artistsOf('Future, Juice WRLD'), ['Future', 'Juice WRLD']);
+    expect(artistsOf('Drake feat. Future; Ye'), ['Drake', 'Future', 'Ye']);
+    expect(artistsOf('Tyler, The Creator, A\$AP Rocky'), ['Tyler, The Creator', 'A\$AP Rocky']);
+    expect(artistsOf('Jorge & Mateus'), ['Jorge & Mateus']);
+    expect(artistsOf(''), isEmpty);
+    expect(splitArtists('A ft. B').map((e) => e.$1 + e.$2).join(), 'A ft. B');
+    expect(fold('ÁÉçÃo'), 'aecao');
+    final ok = cleanName(' Playboi  Carti ', '20:24?');
+    expect((ok.artist, ok.title, ok.error), ('Playboi Carti', '2024', null));
+    for (final (a, t) in [('A', ' ?'), ('A - B', 'C'), ('', '20 - Min'), ('', 'A - B'), ('A', 'x' * 200)]) {
+      expect(cleanName(a, t).error, isNotNull, reason: '$a|$t');
+    }
+  });
+
+  test('ordem feita no celular não é mudança para o PC', () async {
+    var r = await open();
+    await r.setOrder('p', 'edcba'.split(''));
+    expect((ids(r, 'p'), r.pendingChanges, r.hasPending), ('edcba', 0, false));
+    await r.addToPlaylist('p', ['f']); // música nova: no fim
+    await r.removeFromPlaylist('p', ['c']);
+    expect(ids(r, 'p'), 'edbaf');
+    r = await open(fresh: false);
+    expect((ids(r, 'p'), r.hasOwnOrder('p')), ('edbaf', true));
+    await r.usePcOrder('p');
+    expect((ids(r, 'p'), r.pendingChanges), ('abdef', 2));
+  });
+
+  test('desfazer tirar e excluir', () async {
+    final r = await open();
+    var undo = await r.removeFromPlaylist('p', ['b', 'd']);
+    expect(ids(r, 'p'), 'ace');
+    await undo();
+    expect((ids(r, 'p'), r.pendingChanges), ('abcde', 0));
+    undo = await r.deletePlaylist('p');
+    expect(r.playlist('p'), isNull);
+    r.local.changes = []; // já foi enviada ao PC
+    await undo();
+    expect(r.local.changes.map((c) => c.op), ['create', 'add']);
+    expect(r.local.changes.last.tracks.join(), 'abcde');
+  });
+
+  test('desfazer no modo só celular volta para o mesmo lugar', () async {
+    FlutterSecureStorage.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({});
+    final r = await Repo.open();
+    await r.startPhoneOnly();
+    final x = await r.createPlaylist('X'), y = await r.createPlaylist('Y');
+    final undo = await r.deletePlaylist(x);
+    expect(r.userPlaylists.map((p) => p.id), [y]);
+    await undo();
+    expect(r.userPlaylists.map((p) => p.id), [x, y]);
+  });
+
+  test('nome corrigido vale nas listas, na busca do artista e ao reabrir', () async {
+    var r = await open();
+    await r.renameTrack('a', 'Juice WRLD', 'Certo');
+    expect((r.tracks['a']!.title, r.waitingNewSync), ('Certo', 1));
+    expect(r.songsOf('future').join(), 'bcdef');
+    expect(r.songsOf('juice wrld').join(), 'abcdef');
+    r = await open(fresh: false);
+    expect(r.tracks['a']!.artist, 'Juice WRLD');
+  });
+
+  test('trocar a letra, desfazer, ajustar o tempo e voltar à do PC', () async {
+    var r = await open();
+    String text() => r.cache.lyricsNow(r.tracks['a']!)!.lines.first.text;
+    expect(text(), 'do pc');
+    var undo = await r.saveFoundLyrics(r.tracks['a']!, '[00:02.00]nova');
+    expect((text(), r.lyricsReplaced('a'), r.pendingLyrics, r.hasPending), ('nova', true, 0, false),
+        reason: 'espera a sincronização nova, porque o servidor atual não troca letra');
+    await r.setLyricsShift('a', 0.5);
+    undo = await r.saveFoundLyrics(r.tracks['a']!, '[00:02.00]outra');
+    expect((text(), r.lyricsShift('a')), ('outra', 0.0), reason: 'o ajuste era da letra antiga');
+    await undo();
+    expect((text(), r.lyricsShift('a')), ('nova', 0.5));
+    r = await open(fresh: false);
+    expect((text(), r.lyricsShift('a')), ('nova', 0.5));
+    await r.usePcLyrics('a');
+    expect((text(), r.lyricsReplaced('a')), ('do pc', false));
+    await r.saveFoundLyrics(r.tracks['b']!, '[00:02.00]primeira'); // não tinha: vai para o PC normalmente
+    expect((r.lyricsReplaced('b'), r.pendingLyrics), (false, 1));
+  });
+
+  test('fila: tocar a seguir, tirar, mover, apagar e timer', () async {
+    final r = await open();
+    final p = PlayerHandler(r);
+    String q() => [p.currentTrack!.id, '|', for (final (_, t) in p.upcoming) t.id].join();
+    List<dynamic> t(String s) => r.resolve(s.split(''));
+    await p.playList(t('abcd').cast(), 0);
+    expect((q(), p.player.playing), ('a|bcd', true));
+    await p.playNext(t('e').cast());
+    await p.playNext(t('f').cast());
+    expect(q(), 'a|efbcd');
+    final undo = p.removeFromQueue(1);
+    expect(q(), 'a|fbcd');
+    undo();
+    expect(q(), 'a|efbcd');
+    p.moveInQueue(p.upcoming.last.$1, p.upcoming.first.$1);
+    expect(q(), 'a|defbc');
+    await p.skipToNext();
+    expect(q(), 'd|efbc');
+    await p.forget({'d', 'f'}); // a atual saiu: toca a próxima
+    expect((q(), p.player.playing), ('e|bc', true));
+    p.toggleShuffle();
+    await p.playNext(t('f').cast());
+    expect(q().substring(0, 3), 'e|f');
+    p.toggleShuffle();
+    expect(p.items.map((x) => x.id).toSet(), 'aebcf'.split('').toSet());
+
+    await r.renameTrack('e', 'X', 'Nome novo');
+    p.renamed(r.tracks['e']!);
+    expect((p.current.value!.title, p.mediaItem.value!.title), ('Nome novo', 'Nome novo'));
+
+    p.setSleep(PlayerHandler.sleepAtEnd);
+    audio.last!.finish();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect((p.player.playing, p.currentTrack!.id, p.sleep.value), (false, 'e', null));
+    await p.play();
+    p.setSleep(DateTime.now().add(const Duration(milliseconds: 80)));
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect((p.player.playing, p.sleep.value), (false, null));
+
+    await p.forget('abcdef'.split('').toSet());
+    expect((p.currentTrack, p.current.value, r.phoneSession), (null, null, null));
+    p.dispose();
+  });
+
+  test('cor da capa parecida com a do PC', () async {
+    final c = await coverTint(File('../_testes/desktop/capas/1.jpg'));
+    expect(c, isNotNull);
+    expect(c!.r, greaterThan(c.b));
+    expect(await coverTint(File('${dir.path}/nada')), isNull);
+  });
+}

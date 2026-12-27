@@ -2,9 +2,12 @@ import 'package:flutter/material.dart';
 
 import '../app.dart';
 import '../core/models.dart';
+import '../core/text.dart';
 import 'lyrics_search.dart';
+import 'nav.dart';
+import 'widgets.dart';
 
-// Editar playlists e curtidas no celular. Com o PC conectado, as mudanças ficam guardadas no
+// Mudar playlists, favoritas e músicas. Com o PC conectado, as mudanças ficam guardadas no
 // celular (aplicadas por cima do PC) e vão para o PC na sincronização (Repo.sync).
 
 /// Pede um nome (nova playlist ou renomear). null se cancelar ou deixar vazio.
@@ -37,48 +40,29 @@ Future<String?> newPlaylist(BuildContext context, {List<String> ids = const []})
   if (name == null) return null;
   final id = await repo.createPlaylist(name);
   if (ids.isNotEmpty) await repo.addToPlaylist(id, ids);
-  if (context.mounted) toast(context, ids.isEmpty ? 'Playlist "$name" criada.' : 'Adicionada(s) a "$name".');
+  if (context.mounted) {
+    toast(context, ids.isEmpty ? 'Playlist “$name” criada.' : '${plural(ids.length, 'música', 'músicas')} em “$name”.');
+  }
   return id;
 }
 
 /// Escolhe uma playlist para pôr [ids]. [question]: título (ex.: depois de adicionar músicas).
 Future<void> addToPlaylistSheet(BuildContext context, List<String> ids, {String? question}) async {
-  final lists = repo.userPlaylists;
-  final choice = await showModalBottomSheet<String>(
-    context: context,
-    backgroundColor: C.surface,
-    isScrollControlled: true,
-    builder: (c) => SafeArea(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(c).height * 0.7),
-        child: ListView(shrinkWrap: true, children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-            child: Text(question ?? 'Adicionar à playlist',
-                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-          ),
-          ListTile(
-            leading: const Icon(Icons.add),
-            title: const Text('Nova playlist'),
-            onTap: () => Navigator.pop(c, ''),
-          ),
-          for (final p in lists)
-            ListTile(
-              leading: const Icon(Icons.queue_music),
-              title: Text(p.label),
-              subtitle: Text(plural(p.tracks.length, 'música', 'músicas'), style: const TextStyle(color: C.sub)),
-              onTap: () => Navigator.pop(c, p.id),
-            ),
-          if (question != null)
-            ListTile(
-              leading: const Icon(Icons.close),
-              title: const Text('Agora não'),
-              onTap: () => Navigator.pop(c),
-            ),
-        ]),
-      ),
-    ),
-  );
+  final choice = await sheet<String>(
+      context,
+      (c) => [
+            SheetTitle(question ?? 'Adicionar à playlist'),
+            ListTile(leading: const Icon(Icons.add), title: const Text('Nova playlist'), onTap: () => Navigator.pop(c, '')),
+            for (final p in repo.userPlaylists)
+              ListTile(
+                leading: ListCover(trackIds: p.tracks, size: 40),
+                title: Text(p.label),
+                subtitle: Text(plural(p.tracks.length, 'música', 'músicas'), style: const TextStyle(color: C.sub)),
+                onTap: () => Navigator.pop(c, p.id),
+              ),
+            if (question != null)
+              ListTile(leading: const Icon(Icons.close), title: const Text('Agora não'), onTap: () => Navigator.pop(c)),
+          ]);
   if (choice == null || !context.mounted) return;
   if (choice.isEmpty) {
     await newPlaylist(context, ids: ids);
@@ -89,126 +73,167 @@ Future<void> addToPlaylistSheet(BuildContext context, List<String> ids, {String?
   final have = p.tracks.toSet();
   final fresh = [for (final id in ids) if (!have.contains(id)) id];
   if (fresh.isNotEmpty) await repo.addToPlaylist(p.id, fresh);
-  if (context.mounted) {
-    toast(context, fresh.isEmpty ? 'Já estava em "${p.label}".' : 'Adicionada(s) a "${p.label}".');
-  }
+  if (!context.mounted) return;
+  final rest = ids.length - fresh.length;
+  toast(context, fresh.isEmpty
+      ? 'Já estava em “${p.label}”.'
+      : '${plural(fresh.length, 'música', 'músicas')} em “${p.label}”${rest > 0 ? ' ($rest já ${rest == 1 ? 'estava' : 'estavam'})' : ''}.');
 }
 
-/// Menu de uma música (⋮ ou tocar e segurar). [inList]: playlist aberta (para "Remover").
-Future<void> showTrackMenu(BuildContext context, Track t, {String? inList}) async {
+Future<void> removeFrom(BuildContext context, Playlist p, List<String> ids) async {
+  final messenger = ScaffoldMessenger.of(context);
+  final undo = await repo.removeFromPlaylist(p.id, ids);
+  toastOn(messenger, '${plural(ids.length, 'música', 'músicas')} fora de “${p.label}”.', undo: undo);
+}
+
+Future<void> playNext(BuildContext context, List<Track> list) async {
+  final ok = [for (final t in list) if (repo.playable(t)) t];
+  if (ok.isEmpty) return toast(context, 'Essa música não pode tocar agora.');
+  toast(context, '${plural(ok.length, 'música', 'músicas')} na fila, depois da atual.');
+  await player.playNext(ok);
+}
+
+/// Menu de uma música (⋮). [inList]: playlist aberta. [inPlayer]: aberto pelo player.
+Future<void> showTrackMenu(BuildContext context, Track track, {String? inList, bool inPlayer = false}) async {
+  final t = repo.tracks[track.id] ?? track;
   final fav = repo.isFavorite(t.id);
-  final hasLyrics = (repo.tracks[t.id] ?? t).lyrics;
   final list = inList == null ? null : repo.playlist(inList);
-  final choice = await showModalBottomSheet<String>(
-    context: context,
-    backgroundColor: C.surface,
-    builder: (c) => SafeArea(
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        ListTile(
-          title: Text(t.label, maxLines: 1, overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.bold)),
-          subtitle: Text(t.artistLabel, style: const TextStyle(color: C.sub)),
-        ),
-        const Divider(height: 1),
-        if (repo.favorites != null)
-          ListTile(
-            leading: Icon(fav ? Icons.favorite : Icons.favorite_border, color: fav ? C.accent : null),
-            title: Text(fav ? 'Tirar das curtidas' : 'Curtir'),
-            onTap: () => Navigator.pop(c, 'curtir'),
+  final choice = await sheet<String>(context, (c) {
+    Widget item(IconData icon, String text, String value, {Color? color}) => ListTile(
+          leading: Icon(icon, color: color),
+          title: Text(text, style: TextStyle(color: color)),
+          onTap: () => Navigator.pop(c, value),
+        );
+    return [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(18, 6, 18, 10),
+        child: Row(children: [
+          CoverImage(track: t, size: 46),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(t.label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 2),
+              ArtistLinks(track: t, style: const TextStyle(color: C.sub, fontSize: 14)),
+            ]),
           ),
-        ListTile(
-          leading: const Icon(Icons.playlist_add),
-          title: const Text('Adicionar à playlist'),
-          onTap: () => Navigator.pop(c, 'playlist'),
-        ),
-        if (!hasLyrics)
-          ListTile(
-            leading: const Icon(Icons.lyrics_outlined),
-            title: const Text('Buscar letra'),
-            onTap: () => Navigator.pop(c, 'letra'),
-          ),
-        if (list != null && !list.isFavorites)
-          ListTile(
-            leading: const Icon(Icons.remove_circle_outline),
-            title: Text('Remover de "${list.label}"'),
-            onTap: () => Navigator.pop(c, 'remover'),
-          ),
-        ListTile(
-          leading: const Icon(Icons.delete_forever_outlined, color: Color(0xFFFF8A80)),
-          title: Text(repo.phoneOnly ? 'Apagar do celular' : 'Apagar dos dois lados'),
-          onTap: () => Navigator.pop(c, 'apagar'),
-        ),
-        const SizedBox(height: 8),
-      ]),
-    ),
-  );
+        ]),
+      ),
+      const Divider(height: 1),
+      if (!inPlayer) item(Icons.queue_play_next, 'Tocar a seguir', 'seguir'),
+      if (repo.favorites != null)
+        item(fav ? Icons.heart_broken_outlined : Icons.favorite_border, fav ? 'Tirar das favoritas' : 'Favoritar', 'curtir'),
+      item(Icons.playlist_add, 'Adicionar à playlist', 'playlist'),
+      if (list != null && !list.isFavorites) item(Icons.playlist_remove, 'Tirar desta playlist', 'tirar'),
+      item(Icons.lyrics_outlined, t.lyrics ? 'Trocar a letra' : 'Buscar letra', 'letra'),
+      item(Icons.edit_outlined, 'Editar nome', 'nome'),
+      if (!inPlayer) item(Icons.checklist, 'Escolher várias', 'varias'),
+      item(Icons.delete_outline, repo.phoneOnly ? 'Apagar do celular' : 'Apagar dos dois lados', 'apagar', color: C.danger),
+    ];
+  });
   if (!context.mounted) return;
   switch (choice) {
-    case 'apagar':
-      await eraseTrack(context, t);
+    case 'seguir':
+      await playNext(context, [t]);
     case 'curtir':
       await repo.toggleFavorite(t.id);
     case 'playlist':
       await addToPlaylistSheet(context, [t.id]);
+    case 'tirar':
+      await removeFrom(context, list!, [t.id]);
     case 'letra':
       await openLyricsSearch(context, t);
-    case 'remover':
-      await repo.removeFromPlaylist(list!.id, [t.id]);
-      if (context.mounted) toast(context, 'Removida de "${list.label}".');
+    case 'nome':
+      await editName(context, t);
+    case 'varias':
+      select(t.id, inList: inList);
+    case 'apagar':
+      await eraseTracks(context, [t]);
   }
 }
 
-/// "Apagar dos dois lados" (ou "Apagar do celular", no modo só celular), com confirmação.
-Future<void> eraseTrack(BuildContext context, Track t) async {
+/// Corrige artista e título.
+Future<void> editName(BuildContext context, Track t) async {
+  final artist = TextEditingController(text: t.artist), title = TextEditingController(text: t.title);
+  String? error;
+  final name = await showDialog<(String, String)>(
+    context: context,
+    builder: (c) => StatefulBuilder(builder: (c, set) {
+      void save() {
+        final n = cleanName(artist.text, title.text);
+        if (n.error != null) return set(() => error = n.error);
+        Navigator.pop(c, (n.artist, n.title));
+      }
+
+      return AlertDialog(
+        title: const Text('Editar nome'),
+        scrollable: true,
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(controller: artist, textInputAction: TextInputAction.next, decoration: const InputDecoration(labelText: 'Artista')),
+          const SizedBox(height: 8),
+          TextField(
+            controller: title,
+            decoration: InputDecoration(labelText: 'Título', errorText: error, errorMaxLines: 3),
+            onChanged: (_) {
+              if (error != null) set(() => error = null);
+            },
+            onSubmitted: (_) => save(),
+          ),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancelar')),
+          TextButton(onPressed: save, child: const Text('Salvar')),
+        ],
+      );
+    }),
+  );
+  if (name == null || (name.$1 == t.artist && name.$2 == t.title)) return;
+  await repo.renameTrack(t.id, name.$1, name.$2);
+  player.renamed(repo.tracks[t.id] ?? t);
+  if (context.mounted) toast(context, 'Nome corrigido.');
+}
+
+/// "Apagar dos dois lados" (ou "do celular", no modo só celular), com confirmação. Devolve true
+/// se apagou.
+Future<bool> eraseTracks(BuildContext context, List<Track> list) async {
+  if (list.isEmpty) return false;
+  final messenger = ScaffoldMessenger.of(context); // a linha apagada some, o aviso não
+  final one = list.length == 1, phone = repo.phoneOnly;
+  final ids = {for (final t in list) t.id};
+  final lists = [for (final p in repo.playlists) if (p.tracks.any(ids.contains)) p.label];
   final ok = await showDialog<bool>(
     context: context,
     builder: (c) => AlertDialog(
-      title: Text(repo.phoneOnly ? 'Apagar "${t.label}" do celular?' : 'Apagar "${t.label}" dos dois lados?'),
-      content: Text(repo.phoneOnly
-          ? 'A música sai do celular e de todas as playlists. Não dá para desfazer.'
-          : 'A música sai do celular e do PC, e de todas as playlists e das curtidas. '
-              'No PC, o arquivo (e a letra) vai para a Lixeira do Windows. '
-              'Sem conexão agora, ela some daqui já e é apagada no PC quando conectar.'),
+      title: Text(phone ? 'Apagar do celular?' : 'Apagar do celular e do PC?'),
+      content: Text([
+        one ? '“${list.first.label}”, de ${list.first.artistLabel}.' : '${plural(list.length, 'música', 'músicas')}.',
+        if (lists.isNotEmpty) '${one ? 'Sai' : 'Saem'} de ${lists.join(', ')}.',
+        phone
+            ? 'Não dá para desfazer.'
+            : 'No PC, ${one ? 'o arquivo e a letra vão' : 'os arquivos e as letras vão'} para a Lixeira do Windows. '
+                'Sem conexão agora, ${one ? 'ela some daqui já e é apagada' : 'elas somem daqui já e são apagadas'} no PC quando sincronizar.',
+      ].join('\n\n')),
       actions: [
         TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
         TextButton(
-          style: TextButton.styleFrom(foregroundColor: const Color(0xFFFF8A80)),
-          onPressed: () => Navigator.pop(c, true),
-          child: const Text('Apagar'),
-        ),
-      ],
-    ),
-  );
-  if (ok != true) return;
-  if (player.current.value?.id == t.id) await player.stop();
-  final fileGone = await repo.eraseEverywhere(t);
-  if (!context.mounted) return;
-  toast(context, fileGone
-      ? 'Música apagada.'
-      : 'Música apagada do app, mas o Android não deixou apagar o arquivo da pasta. '
-          'Ele não volta para a biblioteca; apague pelo gerenciador de arquivos, se quiser.');
-}
-
-/// Renomear/apagar a playlist aberta.
-Future<void> renamePlaylist(BuildContext context, Playlist p) async {
-  final name = await askName(context, title: 'Renomear playlist', initial: p.name);
-  if (name != null && name != p.name) await repo.renamePlaylist(p.id, name);
-}
-
-/// Devolve true se apagou (a tela da playlist deve fechar).
-Future<bool> deletePlaylist(BuildContext context, Playlist p) async {
-  final ok = await showDialog<bool>(
-    context: context,
-    builder: (c) => AlertDialog(
-      title: Text('Apagar "${p.label}"?'),
-      content: const Text('A playlist sai do celular. As músicas continuam na biblioteca.'),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
-        TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Apagar')),
+            style: TextButton.styleFrom(foregroundColor: C.danger), onPressed: () => Navigator.pop(c, true), child: const Text('Apagar')),
       ],
     ),
   );
   if (ok != true) return false;
-  await repo.deletePlaylist(p.id);
+  await player.forget(ids); // solta o arquivo, se estiver tocando
+  var stuck = 0;
+  for (final t in list) {
+    if (!await repo.eraseEverywhere(t)) stuck++;
+  }
+  toastOn(messenger, stuck == 0
+      ? (one ? 'Música apagada.' : '${list.length} músicas apagadas.')
+      : 'Apagada do app, mas o Android não deixou apagar ${stuck == 1 ? 'um arquivo' : '$stuck arquivos'} da pasta. '
+          'Se quiser, apague pelo gerenciador de arquivos.');
   return true;
+}
+
+Future<void> renamePlaylist(BuildContext context, Playlist p) async {
+  final name = await askName(context, title: 'Renomear playlist', initial: p.name);
+  if (name != null && name != p.name) await repo.renamePlaylist(p.id, name);
 }

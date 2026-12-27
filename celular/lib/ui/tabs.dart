@@ -2,18 +2,13 @@ import 'package:flutter/material.dart';
 
 import '../app.dart';
 import '../core/models.dart';
+import '../core/text.dart';
 import 'add_music.dart';
+import 'nav.dart';
 import 'settings.dart';
-import 'track_list.dart';
 import 'widgets.dart';
 
-// Abas da tela principal: Início, Buscar e Sua biblioteca.
-
-void openPlaylist(BuildContext context, Playlist p) => Navigator.of(context).push(MaterialPageRoute(
-    builder: (_) => TrackListScreen(id: p.id, title: p.label, favorites: p.isFavorites)));
-
-void openLibrary(BuildContext context) => Navigator.of(context).push(MaterialPageRoute(
-    builder: (_) => const TrackListScreen(id: 'biblioteca', title: 'Todas as músicas', library: true)));
+// Abas da tela principal: Início, Buscar e Biblioteca.
 
 void openSettings(BuildContext context) =>
     Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
@@ -22,6 +17,23 @@ void openSettings(BuildContext context) =>
 Future<void> _refresh(BuildContext context) async {
   await repo.refresh(playing: player.current.value?.id);
   if (context.mounted) await scanFolder(context, quiet: true);
+}
+
+class _TabTitle extends StatelessWidget {
+  final String text;
+  final List<Widget> actions;
+  const _TabTitle(this.text, {this.actions = const []});
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 4, 8),
+        child: SizedBox(
+          height: 44,
+          child: Row(children: [
+            Expanded(child: Text(text, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700))),
+            ...actions,
+          ]),
+        ),
+      );
 }
 
 // ------------------------------------------------------------------ Início
@@ -39,27 +51,20 @@ class HomeTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: repo,
+      listenable: Listenable.merge([repo, player.current]),
       builder: (context, _) {
         final fav = repo.favorites;
+        final recent = repo.resolve(repo.cache.recent).take(8).toList();
         final quick = <Widget>[
           if (fav != null)
             _QuickTile(
-              cover: ListCover(id: fav.id, trackIds: fav.tracks, favorites: true, size: 56, radius: 0),
-              title: fav.label,
-              onTap: () => openPlaylist(context, fav),
-            ),
+                cover: ListCover(trackIds: fav.tracks, favorites: true, size: 44), title: fav.label, onTap: () => openPlaylist(context, fav)),
           _QuickTile(
-            cover: ListCover(id: 'biblioteca', trackIds: repo.library, library: true, size: 56, radius: 0),
-            title: 'Todas as músicas',
-            onTap: () => openLibrary(context),
-          ),
-          for (final p in repo.userPlaylists.take(fav != null ? 4 : 5))
-            _QuickTile(
-              cover: ListCover(id: p.id, trackIds: p.tracks, size: 56, radius: 0),
-              title: p.label,
-              onTap: () => openPlaylist(context, p),
-            ),
+              cover: ListCover(trackIds: repo.library, library: true, size: 44),
+              title: 'Todas as músicas',
+              onTap: () => openLibrary(context)),
+          for (final p in repo.userPlaylists.take(6))
+            _QuickTile(cover: ListCover(trackIds: p.tracks, size: 44), title: p.label, onTap: () => openPlaylist(context, p)),
         ];
         return Scaffold(
           body: SafeArea(
@@ -69,66 +74,41 @@ class HomeTab extends StatelessWidget {
               color: C.accent,
               child: ListView(padding: EdgeInsets.zero, children: [
                 const OfflineBanner(),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 4, 8),
-                  child: Row(children: [
-                    Expanded(
-                      child: Text(_greeting, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
-                    ),
-                    IconButton(
-                      tooltip: 'Configurações',
-                      icon: const Icon(Icons.settings_outlined),
-                      onPressed: () => openSettings(context),
-                    ),
-                  ]),
-                ),
-                if (!repo.hasData && repo.loading)
-                  const Padding(
-                    padding: EdgeInsets.all(48),
-                    child: Center(child: CircularProgressIndicator()),
+                _TabTitle(_greeting, actions: [
+                  IconButton(
+                    tooltip: 'Configurações',
+                    icon: const Icon(Icons.settings_outlined),
+                    onPressed: () => openSettings(context),
                   ),
+                ]),
+                if (!repo.hasData && repo.loading)
+                  const Padding(padding: EdgeInsets.all(48), child: Center(child: CircularProgressIndicator())),
                 if (!repo.hasData && !repo.loading)
                   Padding(
                     padding: const EdgeInsets.all(32),
                     child: Text(
-                        repo.error ??
-                            'Nenhuma música ainda. Em Sua biblioteca, toque em + para adicionar as músicas do celular.',
-                        textAlign: TextAlign.center, style: const TextStyle(color: C.sub)),
+                        repo.error ?? 'Nenhuma música ainda. Em Biblioteca, toque em + para adicionar as músicas do celular.',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: C.sub)),
                   ),
                 if (repo.hasData) ...[
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: GridView.count(
-                      crossAxisCount: 2,
+                    child: GridView(
                       shrinkWrap: true,
+                      padding: EdgeInsets.zero,
                       physics: const NeverScrollableScrollPhysics(),
-                      mainAxisSpacing: 8,
-                      crossAxisSpacing: 8,
-                      childAspectRatio: 3.0,
+                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 2, mainAxisSpacing: 8, crossAxisSpacing: 8, mainAxisExtent: 54),
                       children: quick,
                     ),
                   ),
                   const _ContinueCard(),
-                  if (repo.userPlaylists.isNotEmpty) ...[
-                    const _SectionTitle('Suas playlists'),
-                    SizedBox(
-                      height: 200,
-                      child: ListView(
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        children: [
-                          for (final p in repo.userPlaylists)
-                            _BigCard(
-                              cover: ListCover(id: p.id, trackIds: p.tracks, size: 150, radius: 6),
-                              title: p.label,
-                              subtitle: plural(p.tracks.length, 'música', 'músicas'),
-                              onTap: () => openPlaylist(context, p),
-                            ),
-                        ],
-                      ),
-                    ),
+                  if (recent.isNotEmpty) ...[
+                    const SectionTitle('Ouvidas recentemente'),
+                    for (final (i, t) in recent.indexed)
+                      TrackTile(track: t, onTap: () => player.playList(recent, i, source: 'Ouvidas recentemente')),
                   ],
-                  const _RecentRow(),
                   const SizedBox(height: 24),
                 ],
               ]),
@@ -140,16 +120,6 @@ class HomeTab extends StatelessWidget {
   }
 }
 
-class _SectionTitle extends StatelessWidget {
-  final String text;
-  const _SectionTitle(this.text);
-  @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 24, 16, 12),
-        child: Text(text, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-      );
-}
-
 class _QuickTile extends StatelessWidget {
   final Widget cover;
   final String title;
@@ -158,47 +128,20 @@ class _QuickTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Material(
-        color: C.card,
-        borderRadius: BorderRadius.circular(4),
+        color: C.surface,
+        borderRadius: BorderRadius.circular(9),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
-          child: Row(children: [
-            cover,
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-            ),
-            const SizedBox(width: 6),
-          ]),
-        ),
-      );
-}
-
-class _BigCard extends StatelessWidget {
-  final Widget cover;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-  const _BigCard({required this.cover, required this.title, required this.subtitle, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.only(right: 14),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(6),
-          child: SizedBox(
-            width: 150,
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          child: Padding(
+            padding: const EdgeInsets.all(5),
+            child: Row(children: [
               cover,
-              const SizedBox(height: 8),
-              Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.bold)),
-              const SizedBox(height: 2),
-              Text(subtitle, maxLines: 1, style: const TextStyle(color: C.sub, fontSize: 12.5)),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text(title,
+                    maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, height: 1.2, fontWeight: FontWeight.w500)),
+              ),
             ]),
           ),
         ),
@@ -214,98 +157,19 @@ class _ContinueCard extends StatelessWidget {
     if (!repo.pcSessionIsNewer) return const SizedBox.shrink();
     final s = repo.pcSession!;
     final t = repo.tracks[s.current]!;
-    return ValueListenableBuilder<Track?>(
-      valueListenable: player.current,
-      builder: (context, cur, _) {
-        if (cur?.id == t.id) return const SizedBox.shrink();
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
-          child: Material(
-            color: C.header,
-            borderRadius: BorderRadius.circular(8),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: () async {
-                final ok = await player.restore(s, play: true);
-                if (!ok && context.mounted) toast(context, 'Não foi possível continuar a sessão do PC.');
-              },
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Row(children: [
-                  CoverImage(track: t, size: 56),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      const Text('CONTINUAR DE ONDE PAROU NO PC',
-                          style: TextStyle(fontSize: 10.5, color: C.sub, letterSpacing: 0.8, fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 4),
-                      Text(t.label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.bold)),
-                      Text('${t.artistLabel} · ${fmtTime(Duration(seconds: s.pos.round()))}',
-                          maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.sub, fontSize: 13)),
-                    ]),
-                  ),
-                  const PlayCircleIcon(),
-                ]),
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-class PlayCircleIcon extends StatelessWidget {
-  const PlayCircleIcon({super.key});
-  @override
-  Widget build(BuildContext context) => Container(
-        width: 40,
-        height: 40,
-        decoration: const BoxDecoration(color: C.accent, shape: BoxShape.circle),
-        child: const Icon(Icons.play_arrow, color: Colors.black),
-      );
-}
-
-/// Fila atual (músicas da última lista tocada).
-class _RecentRow extends StatelessWidget {
-  const _RecentRow();
-
-  @override
-  Widget build(BuildContext context) {
-    return ValueListenableBuilder<int>(
-      valueListenable: player.changes,
-      builder: (context, _, _) {
-        if (player.items.isEmpty) return const SizedBox.shrink();
-        final cur = player.currentTrack;
-        final next = <Track>[];
-        for (var k = player.pos + 1; k < player.order.length && next.length < 10; k++) {
-          next.add(player.items[player.order[k]]);
-        }
-        if (next.isEmpty) return const SizedBox.shrink();
-        return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          _SectionTitle(player.source != null ? 'A seguir em ${player.source}' : 'A seguir'),
-          SizedBox(
-            height: 196,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              children: [
-                for (final t in next)
-                  _BigCard(
-                    cover: CoverImage(track: t, size: 150, radius: 6),
-                    title: t.label,
-                    subtitle: t.artistLabel,
-                    onTap: () {
-                      final i = player.items.indexOf(t);
-                      if (i >= 0 && t != cur) player.skipToQueueItem(i);
-                    },
-                  ),
-              ],
-            ),
-          ),
-        ]);
-      },
-    );
+    if (player.current.value?.id == t.id) return const SizedBox.shrink();
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const SectionTitle('Continuar de onde parou no PC'),
+      ListRow(
+        cover: CoverImage(track: t, size: 50),
+        title: t.label,
+        subtitle: '${t.artistLabel} · ${fmtTime(Duration(seconds: s.pos.round()))}',
+        onTap: () async {
+          final ok = await player.restore(s, play: true);
+          if (!ok && context.mounted) toast(context, 'Não foi possível continuar a sessão do PC.');
+        },
+      ),
+    ]);
   }
 }
 
@@ -317,8 +181,9 @@ class SearchTab extends StatefulWidget {
 }
 
 class _SearchTabState extends State<SearchTab> {
+  static const _few = 4;
   final _ctrl = TextEditingController();
-  String _q = '';
+  bool _allArtists = false;
 
   @override
   void dispose() {
@@ -326,94 +191,55 @@ class _SearchTabState extends State<SearchTab> {
     super.dispose();
   }
 
-  static String _fold(String s) {
-    const from = 'áàâãäéèêëíìîïóòôõöúùûüçñ';
-    const to = 'aaaaaeeeeiiiiooooouuuucn';
-    final b = StringBuffer();
-    for (final ch in s.toLowerCase().split('')) {
-      final i = from.indexOf(ch);
-      b.write(i >= 0 ? to[i] : ch);
-    }
-    return b.toString();
-  }
+  void _changed() => setState(() => _allArtists = false);
 
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: repo,
       builder: (context, _) {
-        final q = _fold(_q.trim());
-        final results = q.isEmpty
-            ? <Track>[]
-            : [
-                for (final t in repo.tracks.values)
-                  if (_fold('${t.title} ${t.artist}').contains(q)) t
-              ];
-        results.sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
-        final lists = q.isEmpty
-            ? <Playlist>[]
-            : [for (final p in repo.playlists) if (_fold(p.label).contains(q)) p];
+        final words = fold(_ctrl.text).split(' ').where((w) => w.isNotEmpty).toList();
         return Scaffold(
           body: SafeArea(
             bottom: false,
             child: Column(children: [
               const OfflineBanner(),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 14, 16, 12),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text('Buscar', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
-                ),
-              ),
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
                 child: TextField(
                   controller: _ctrl,
-                  onChanged: (v) => setState(() => _q = v),
-                  style: const TextStyle(color: Colors.black, fontSize: 15),
-                  cursorColor: Colors.black,
+                  onChanged: (_) => _changed(),
+                  textInputAction: TextInputAction.search,
                   decoration: InputDecoration(
                     filled: true,
-                    fillColor: Colors.white,
-                    hintText: 'O que você quer ouvir?',
-                    hintStyle: const TextStyle(color: Color(0xFF555555)),
-                    prefixIcon: const Icon(Icons.search, color: Colors.black),
-                    suffixIcon: _q.isEmpty
+                    fillColor: Colors.white.withValues(alpha: 0.08),
+                    hintText: 'Músicas, artistas e playlists',
+                    hintStyle: const TextStyle(color: C.sub),
+                    prefixIcon: const Icon(Icons.search, color: C.sub),
+                    suffixIcon: _ctrl.text.isEmpty
                         ? null
                         : IconButton(
-                            icon: const Icon(Icons.close, color: Colors.black),
-                            onPressed: () => setState(() {
+                            tooltip: 'Limpar',
+                            icon: const Icon(Icons.close, color: C.sub),
+                            onPressed: () {
                               _ctrl.clear();
-                              _q = '';
+                              _changed();
                             }),
-                          ),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: BorderSide.none),
-                    contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                    focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10), borderSide: const BorderSide(color: C.accent, width: 1.5)),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                    contentPadding: const EdgeInsets.symmetric(vertical: 13),
                   ),
                 ),
               ),
-              const SizedBox(height: 8),
               Expanded(
-                child: q.isEmpty
-                    ? _Browse()
-                    : ListView(children: [
-                        for (final p in lists)
-                          ListTile(
-                            leading: ListCover(id: p.id, trackIds: p.tracks, favorites: p.isFavorites, size: 48),
-                            title: Text(p.label),
-                            subtitle: Text('Playlist · ${plural(p.tracks.length, 'música', 'músicas')}',
-                                style: const TextStyle(color: C.sub)),
-                            onTap: () => openPlaylist(context, p),
-                          ),
-                        for (var i = 0; i < results.length; i++)
-                          TrackTile(track: results[i], onTap: () => player.playList(results, i, source: 'Busca')),
-                        if (results.isEmpty && lists.isEmpty)
-                          Padding(
-                            padding: const EdgeInsets.all(32),
-                            child: Text('Nada encontrado para "$_q".',
-                                textAlign: TextAlign.center, style: const TextStyle(color: C.sub)),
-                          ),
-                      ]),
+                child: words.isEmpty
+                    ? const Padding(
+                        padding: EdgeInsets.all(28),
+                        child: Text('Procure em toda a biblioteca, sem precisar abrir a lista certa.',
+                            textAlign: TextAlign.center, style: TextStyle(color: C.sub)),
+                      )
+                    : _results(words),
               ),
             ]),
           ),
@@ -421,65 +247,76 @@ class _SearchTabState extends State<SearchTab> {
       },
     );
   }
-}
 
-/// Com a busca vazia: as listas em blocos coloridos.
-class _Browse extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    final tiles = <Widget>[
-      _ColorTile(title: 'Todas as músicas', color: const Color(0xFF2B4A5E), onTap: () => openLibrary(context)),
-      for (final p in repo.playlists)
-        _ColorTile(
-          title: p.label,
-          color: p.isFavorites ? const Color(0xFF117A37) : seedColor(p.id),
-          onTap: () => openPlaylist(context, p),
-        ),
+  Widget _results(List<String> words) {
+    bool has(String s) => words.every(s.contains);
+    int rank(Track t) {
+      final s = fold(t.title);
+      return s.startsWith(words.first) ? 0 : s.contains(words.first) ? 1 : 2;
+    }
+
+    final songs = repo.everySong;
+    final artists = <String, (String, List<String>)>{};
+    for (final t in songs) {
+      for (final a in artistsOf(t.artist)) {
+        final k = fold(a);
+        if (has(k)) artists.putIfAbsent(k, () => (a, [])).$2.add(t.id);
+      }
+    }
+    final people = artists.values.toList()..sort((a, b) => b.$2.length.compareTo(a.$2.length));
+    final hits = [
+      for (var r = 0; r < 3; r++)
+        for (final t in songs)
+          if (has(fold('${t.title} ${t.artist}')) && rank(t) == r) t
     ];
-    return ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 24), children: [
-      const Padding(
-        padding: EdgeInsets.only(bottom: 12, top: 8),
-        child: Text('Navegar por tudo', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+    final lists = [for (final p in repo.playlists) if (has(fold(p.label))) p];
+    if (people.isEmpty && hits.isEmpty && lists.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.all(28),
+        child: Text('Nada encontrado para “${_ctrl.text.trim()}”.', textAlign: TextAlign.center, style: const TextStyle(color: C.sub)),
+      );
+    }
+    return CustomScrollView(keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, slivers: [
+      SliverList.list(children: [
+        if (people.isNotEmpty) const SectionTitle('Artistas'),
+        for (final (name, ids) in _allArtists ? people : people.take(_few))
+          ListRow(
+            cover: ListCover(trackIds: ids, size: 46, round: true),
+            title: name,
+            words: words,
+            subtitle: plural(ids.length, 'música', 'músicas'),
+            onTap: () => openArtist(name),
+          ),
+        if (people.length > _few && !_allArtists)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Padding(
+              padding: const EdgeInsets.only(left: 8),
+              child: TextButton(onPressed: () => setState(() => _allArtists = true), child: Text('Ver todos (${people.length})')),
+            ),
+          ),
+        if (lists.isNotEmpty) const SectionTitle('Playlists'),
+        for (final p in lists)
+          ListRow(
+            cover: ListCover(trackIds: p.tracks, favorites: p.isFavorites, size: 46),
+            title: p.label,
+            words: words,
+            subtitle: plural(p.tracks.length, 'música', 'músicas'),
+            onTap: () => openPlaylist(context, p),
+          ),
+        if (hits.isNotEmpty) const SectionTitle('Músicas'),
+      ]),
+      SliverList.builder(
+        itemCount: hits.length,
+        itemBuilder: (context, i) =>
+            TrackTile(track: hits[i], words: words, onTap: () => player.playList(hits, i, source: 'Busca')),
       ),
-      GridView.count(
-        crossAxisCount: 2,
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
-        mainAxisSpacing: 12,
-        crossAxisSpacing: 12,
-        childAspectRatio: 1.7,
-        children: tiles,
-      ),
+      const SliverToBoxAdapter(child: SizedBox(height: 24)),
     ]);
   }
 }
 
-class _ColorTile extends StatelessWidget {
-  final String title;
-  final Color color;
-  final VoidCallback onTap;
-  const _ColorTile({required this.title, required this.color, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) => Material(
-        color: Color.lerp(color, Colors.white, 0.08),
-        borderRadius: BorderRadius.circular(6),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Align(
-              alignment: Alignment.topLeft,
-              child: Text(title,
-                  maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-            ),
-          ),
-        ),
-      );
-}
-
-// --------------------------------------------------------- Sua biblioteca
+// -------------------------------------------------------------- Biblioteca
 class LibraryTab extends StatelessWidget {
   const LibraryTab({super.key});
 
@@ -489,6 +326,12 @@ class LibraryTab extends StatelessWidget {
       listenable: Listenable.merge([repo, repo.cache]),
       builder: (context, _) {
         final fav = repo.favorites;
+        Widget row(Playlist p) => ListRow(
+              cover: ListCover(trackIds: p.tracks, favorites: p.isFavorites),
+              title: p.label,
+              subtitle: plural(p.tracks.length, 'música', 'músicas'),
+              onTap: () => openPlaylist(context, p),
+            );
         return Scaffold(
           body: SafeArea(
             bottom: false,
@@ -498,92 +341,27 @@ class LibraryTab extends StatelessWidget {
               child: ListView(padding: EdgeInsets.zero, children: [
                 const OfflineBanner(),
                 const ImportBanner(),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 4, 8),
-                  child: Row(children: [
-                    const Logo(size: 30),
-                    const SizedBox(width: 12),
-                    const Expanded(
-                      child: Text('Sua biblioteca', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
-                    ),
-                    IconButton(
-                      tooltip: 'Adicionar músicas ou playlist',
-                      icon: const Icon(Icons.add),
-                      onPressed: () => showAddMenu(context),
-                    ),
-                    IconButton(
-                      tooltip: 'Configurações',
-                      icon: const Icon(Icons.settings_outlined),
-                      onPressed: () => openSettings(context),
-                    ),
-                  ]),
-                ),
-                if (fav != null)
-                  _LibRow(
-                    cover: ListCover(id: fav.id, trackIds: fav.tracks, favorites: true, size: 64),
-                    title: fav.label,
-                    subtitle: 'Playlist · ${plural(fav.tracks.length, 'música', 'músicas')}',
-                    ids: fav.tracks,
-                    onTap: () => openPlaylist(context, fav),
+                _TabTitle('Sua biblioteca', actions: [
+                  IconButton(
+                    tooltip: 'Adicionar músicas ou playlist',
+                    icon: const Icon(Icons.add, size: 27),
+                    onPressed: () => showAddMenu(context),
                   ),
-                _LibRow(
-                  cover: ListCover(id: 'biblioteca', trackIds: repo.library, library: true, size: 64),
+                ]),
+                ListRow(
+                  cover: ListCover(trackIds: repo.library, library: true),
                   title: 'Todas as músicas',
-                  subtitle: '${repo.phoneOnly ? 'No celular' : repo.local.library.isEmpty ? 'Pasta do PC' : 'PC e celular'} · ${plural(repo.library.length, 'música', 'músicas')}',
-                  ids: repo.library,
+                  subtitle: plural(repo.library.length, 'música', 'músicas'),
                   onTap: () => openLibrary(context),
                 ),
-                for (final p in repo.userPlaylists)
-                  _LibRow(
-                    cover: ListCover(id: p.id, trackIds: p.tracks, size: 64),
-                    title: p.label,
-                    subtitle: 'Playlist · ${plural(p.tracks.length, 'música', 'músicas')}',
-                    ids: p.tracks,
-                    onTap: () => openPlaylist(context, p),
-                  ),
+                if (fav != null) row(fav),
+                for (final p in repo.userPlaylists) row(p),
                 const SizedBox(height: 24),
               ]),
             ),
           ),
         );
       },
-    );
-  }
-}
-
-class _LibRow extends StatelessWidget {
-  final Widget cover;
-  final String title;
-  final String subtitle;
-  final List<String> ids;
-  final VoidCallback onTap;
-  const _LibRow({required this.cover, required this.title, required this.subtitle, required this.ids, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    final tracks = repo.resolve(ids);
-    final allCached = tracks.isNotEmpty && tracks.every(repo.cache.has);
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        child: Row(children: [
-          cover,
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500)),
-              const SizedBox(height: 4),
-              Row(children: [
-                if (allCached) const DownloadedBadge(),
-                Expanded(
-                  child: Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.sub, fontSize: 13)),
-                ),
-              ]),
-            ]),
-          ),
-        ]),
-      ),
     );
   }
 }

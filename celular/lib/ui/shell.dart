@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../app.dart';
 import 'add_music.dart';
+import 'nav.dart';
 import 'player_screen.dart';
 import 'tabs.dart';
 
@@ -25,6 +26,11 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    setTabPusher((route) {
+      selection.value = null;
+      Navigator.of(context).popUntil((r) => r.isFirst); // fecha o player e as janelas
+      _navs[_tab].currentState?.push(route);
+    });
     _errSub = player.errors.stream.listen((m) {
       if (mounted) toast(context, m);
     });
@@ -41,6 +47,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    setTabPusher(null);
     _errSub?.cancel();
     _retry?.cancel();
     super.dispose();
@@ -56,6 +63,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   }
 
   void _select(int i) {
+    selection.value = null;
     if (i == _tab) {
       _navs[i].currentState?.popUntil((r) => r.isFirst); // tocar na aba atual volta ao início dela
     } else {
@@ -74,9 +82,13 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       canPop: false,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
+        if (selection.value != null) {
+          selection.value = null;
+          return;
+        }
         final nav = _navs[_tab].currentState;
         if (nav != null && nav.canPop()) {
-          nav.pop();
+          await nav.maybePop(); // a tela pode querer guardar algo antes (mudando a ordem)
         } else if (_tab != 0) {
           setState(() => _tab = 0);
         } else {
@@ -91,28 +103,25 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
           _tabNav(1, const SearchTab()),
           _tabNav(2, const LibraryTab()),
         ]),
-        bottomNavigationBar: Container(
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [Color(0x00121212), Color(0xEE000000), Colors.black],
-              stops: [0, 0.35, 1],
-            ),
-          ),
+        bottomNavigationBar: Material(
+          color: const Color(0xFF0E0E0E),
           child: SafeArea(
             top: false,
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              const MiniPlayer(),
+              const SizedBox(height: 4),
+              ValueListenableBuilder<Selection?>(
+                valueListenable: selection,
+                builder: (context, sel, _) => sel == null ? const MiniPlayer() : SelectionBar(sel: sel),
+              ),
               NavigationBarTheme(
                 data: NavigationBarThemeData(
                   backgroundColor: Colors.transparent,
                   indicatorColor: Colors.transparent,
                   height: 60,
                   labelTextStyle: WidgetStateProperty.resolveWith((s) => TextStyle(
-                      fontSize: 11, color: s.contains(WidgetState.selected) ? C.fg : C.sub)),
+                      fontSize: 11, color: s.contains(WidgetState.selected) ? C.accent : C.sub)),
                   iconTheme: WidgetStateProperty.resolveWith(
-                      (s) => IconThemeData(size: 26, color: s.contains(WidgetState.selected) ? C.fg : C.sub)),
+                      (s) => IconThemeData(size: 26, color: s.contains(WidgetState.selected) ? C.accent : C.sub)),
                 ),
                 child: NavigationBar(
                   selectedIndex: _tab,
@@ -123,7 +132,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                     NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home_filled), label: 'Início'),
                     NavigationDestination(icon: Icon(Icons.search), selectedIcon: Icon(Icons.manage_search), label: 'Buscar'),
                     NavigationDestination(
-                        icon: Icon(Icons.library_music_outlined), selectedIcon: Icon(Icons.library_music), label: 'Sua biblioteca'),
+                        icon: Icon(Icons.library_music_outlined), selectedIcon: Icon(Icons.library_music), label: 'Biblioteca'),
                   ],
                 ),
               ),

@@ -1,18 +1,31 @@
 import 'package:flutter/material.dart';
 
 import '../app.dart';
-import '../core/cache.dart';
 import '../core/models.dart';
+import '../core/text.dart';
 import 'edit_lists.dart';
+import 'nav.dart';
 import 'widgets.dart';
 
-/// Uma lista de músicas (playlist, curtidas ou a biblioteca inteira).
+enum _Sort { list, title, artist, duration, reversed }
+
+const _sortNames = {
+  _Sort.list: 'Ordem da lista',
+  _Sort.title: 'Título',
+  _Sort.artist: 'Artista',
+  _Sort.duration: 'Duração',
+  _Sort.reversed: 'Invertida',
+};
+
+/// Uma lista de músicas: playlist, favoritas, a biblioteca inteira ou a página de um artista.
 class TrackListScreen extends StatefulWidget {
-  final String id; // ID da playlist, "favoritas" ou "biblioteca"
+  final String id; // ID da playlist, "biblioteca" ou "artista:nome"
   final String title;
   final bool favorites;
   final bool library;
-  const TrackListScreen({super.key, required this.id, required this.title, this.favorites = false, this.library = false});
+  final String? artist;
+  const TrackListScreen(
+      {super.key, required this.id, required this.title, this.favorites = false, this.library = false, this.artist});
 
   @override
   State<TrackListScreen> createState() => _TrackListScreenState();
@@ -21,169 +34,312 @@ class TrackListScreen extends StatefulWidget {
 class _TrackListScreenState extends State<TrackListScreen> {
   String _filter = '';
   bool _filtering = false;
+  _Sort _sort = _Sort.list; // só muda o que aparece na tela
+  List<String>? _moving; // mudando a ordem da playlist
 
-  List<String> get _ids {
-    if (widget.library) return repo.library;
-    for (final p in repo.playlists) {
-      if (p.id == widget.id) return p.tracks;
+  List<String> get _ids => widget.library
+      ? repo.library
+      : widget.artist != null
+          ? repo.songsOf(widget.artist!)
+          : repo.playlist(widget.id)?.tracks ?? const [];
+
+  List<Track> _shown(List<Track> all, List<String> words) {
+    final out = words.isEmpty
+        ? [...all]
+        : [for (final t in all) if (words.every(fold('${t.title} ${t.artist}').contains)) t];
+    int by(String Function(Track) f, Track a, Track b) => fold(f(a)).compareTo(fold(f(b)));
+    switch (_sort) {
+      case _Sort.list:
+        break;
+      case _Sort.title:
+        out.sort((a, b) => by((t) => t.title, a, b));
+      case _Sort.artist:
+        out.sort((a, b) => by((t) => '${t.artist} ${t.title}', a, b));
+      case _Sort.duration:
+        out.sort((a, b) => (a.duration ?? 0).compareTo(b.duration ?? 0));
+      case _Sort.reversed:
+        return out.reversed.toList();
     }
-    return const [];
+    return out;
   }
 
-  void _play(List<Track> list, int i) {
-    player.playList(list, i, source: widget.title);
+  Future<void> _menu(Playlist p) async {
+    final v = await sheet<String>(
+        context,
+        (c) => [
+              SheetTitle(p.label),
+              ListTile(leading: const Icon(Icons.swap_vert), title: const Text('Mudar a ordem'), onTap: () => Navigator.pop(c, 'ordem')),
+              if (repo.hasOwnOrder(p.id))
+                ListTile(
+                    leading: const Icon(Icons.computer),
+                    title: const Text('Usar a ordem do PC'),
+                    onTap: () => Navigator.pop(c, 'pc')),
+              if (!p.isFavorites) ...[
+                ListTile(leading: const Icon(Icons.edit_outlined), title: const Text('Renomear'), onTap: () => Navigator.pop(c, 'renomear')),
+                ListTile(
+                    leading: const Icon(Icons.delete_outline, color: C.danger),
+                    title: const Text('Excluir playlist', style: TextStyle(color: C.danger)),
+                    onTap: () => Navigator.pop(c, 'excluir')),
+              ],
+            ]);
+    if (!mounted) return;
+    switch (v) {
+      case 'ordem':
+        setState(() {
+          _moving = [...repo.playlist(p.id)?.tracks ?? p.tracks];
+          _sort = _Sort.list;
+          _filtering = false;
+          _filter = '';
+        });
+      case 'pc':
+        await repo.usePcOrder(p.id);
+        if (mounted) toast(context, 'A playlist voltou a seguir a ordem do PC.');
+      case 'renomear':
+        await renamePlaylist(context, p);
+      case 'excluir':
+        final messenger = ScaffoldMessenger.of(context);
+        Navigator.of(context).pop();
+        final undo = await repo.deletePlaylist(p.id);
+        toastOn(messenger, 'Playlist “${p.label}” excluída.', undo: undo);
+    }
   }
 
-  void _playAll(List<Track> list, {bool shuffled = false}) {
-    final ok = [for (final t in list) if (repo.playable(t)) t];
-    if (ok.isEmpty) {
-      toast(context, 'Nenhuma música desta lista pode tocar agora.');
-      return;
-    }
-    if (shuffled != player.shuffle) player.toggleShuffle();
-    final start = shuffled ? DateTime.now().microsecond % ok.length : 0;
-    player.playList(ok, start, source: widget.title);
+  Future<void> _doneMoving() async {
+    final ids = _moving!;
+    final now = repo.playlist(widget.id)?.tracks ?? const [];
+    setState(() => _moving = null);
+    if (ids.length == now.length && [for (var i = 0; i < ids.length; i++) ids[i] == now[i]].every((x) => x)) return;
+    await repo.setOrder(widget.id, ids);
+    if (mounted) toast(context, 'Ordem guardada só neste celular.');
   }
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: Listenable.merge([repo, repo.cache]),
-      builder: (context, _) {
-        final ids = _ids;
-        final all = repo.resolve(ids);
-        final q = _filter.trim().toLowerCase();
-        final shown = q.isEmpty
-            ? all
-            : [for (final t in all) if ('${t.title} ${t.artist}'.toLowerCase().contains(q)) t];
-        final total = all.fold<double>(0, (s, t) => s + (t.duration ?? 0));
-        final cached = all.where(repo.cache.has).length;
-        final cover = ListCover(
-            id: widget.id, trackIds: ids, size: 200, favorites: widget.favorites, library: widget.library, radius: 6);
-        final pinned = repo.cache.mode == CacheMode.all ||
-            (repo.cache.mode == CacheMode.playlists && repo.cache.chosen.contains(widget.id));
-        final isCurrentList = player.source == widget.title;
-
-        return Scaffold(
-          body: CustomScrollView(slivers: [
-            SliverAppBar(
-              pinned: true,
-              expandedHeight: 0,
-              backgroundColor: C.bg,
-              title: _filtering
-                  ? TextField(
-                      autofocus: true,
-                      style: const TextStyle(fontSize: 16),
-                      decoration: const InputDecoration(hintText: 'Buscar nesta lista', border: InputBorder.none),
-                      onChanged: (v) => setState(() => _filter = v),
-                    )
-                  : null,
-              actions: [
-                IconButton(
-                  icon: Icon(_filtering ? Icons.close : Icons.search),
-                  onPressed: () => setState(() {
-                    _filtering = !_filtering;
-                    if (!_filtering) _filter = '';
-                  }),
+    return PopScope(
+      canPop: _moving == null,
+      onPopInvokedWithResult: (did, _) {
+        if (!did) _doneMoving();
+      },
+      child: ListenableBuilder(
+        listenable: Listenable.merge([repo, repo.cache]),
+        builder: (context, _) {
+          final ids = _ids;
+          final all = repo.resolve(ids);
+          final words = fold(_filter).split(' ').where((w) => w.isNotEmpty).toList();
+          final shown = _shown(all, words);
+          final playlist = widget.library || widget.artist != null ? null : repo.playlist(widget.id);
+          return Scaffold(
+            body: CustomScrollView(slivers: [
+              SliverAppBar(
+                pinned: true,
+                backgroundColor: C.bg,
+                title: _filtering
+                    ? TextField(
+                        autofocus: true,
+                        style: const TextStyle(fontSize: 16),
+                        decoration: const InputDecoration(hintText: 'Buscar nesta lista', border: InputBorder.none),
+                        onChanged: (v) => setState(() => _filter = v),
+                      )
+                    : null,
+                actions: _moving != null
+                    ? [TextButton(onPressed: _doneMoving, child: const Text('Pronto')), const SizedBox(width: 8)]
+                    : [
+                        IconButton(
+                          tooltip: _filtering ? 'Fechar a busca' : 'Buscar nesta lista',
+                          icon: Icon(_filtering ? Icons.close : Icons.search),
+                          onPressed: () => setState(() {
+                            _filtering = !_filtering;
+                            _filter = '';
+                          }),
+                        ),
+                        if (playlist != null)
+                          IconButton(
+                              tooltip: 'Opções da playlist', icon: const Icon(Icons.more_vert), onPressed: () => _menu(playlist)),
+                      ],
+              ),
+              SliverToBoxAdapter(child: _head(all, playlist, shown)),
+              if (_moving != null)
+                _reorder()
+              else ...[
+                SliverList.builder(
+                  itemCount: shown.length,
+                  itemBuilder: (context, i) => TrackTile(
+                    track: shown[i],
+                    words: words,
+                    inList: playlist?.id,
+                    onTap: () => player.playList(shown, i, source: playlist?.label ?? widget.title),
+                  ),
                 ),
-                if (!widget.library && !widget.favorites && repo.playlist(widget.id) != null)
-                  PopupMenuButton<String>(
-                    onSelected: (v) async {
-                      final p = repo.playlist(widget.id);
-                      if (p == null) return;
-                      if (v == 'renomear') await renamePlaylist(context, p);
-                      if (v != 'apagar' || !context.mounted) return;
-                      final gone = await deletePlaylist(context, p);
-                      if (gone && context.mounted) Navigator.of(context).pop();
-                    },
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(value: 'renomear', child: Text('Renomear')),
-                      PopupMenuItem(value: 'apagar', child: Text('Apagar playlist')),
-                    ],
+                if (shown.isEmpty)
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.all(32),
+                      child: Text(
+                          words.isNotEmpty
+                              ? 'Nada encontrado para “$_filter”.'
+                              : widget.favorites
+                                  ? 'Toque no coração de uma música para ela aparecer aqui.'
+                                  : 'Nenhuma música aqui.',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: C.sub)),
+                    ),
                   ),
               ],
-            ),
-            SliverToBoxAdapter(
-              child: Container(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      (widget.favorites ? const Color(0xFF0D5C2B) : seedColor(widget.id)).withValues(alpha: 0.8),
-                      C.bg,
-                    ],
-                  ),
+              const SliverToBoxAdapter(child: SizedBox(height: 24)),
+            ]),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _head(List<Track> all, Playlist? playlist, List<Track> shown) {
+    final total = all.fold<double>(0, (s, t) => s + (t.duration ?? 0));
+    final title = playlist?.label ?? widget.title;
+    final here = player.source == title;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Row(children: [
+          ListCover(
+              trackIds: [for (final t in all) t.id],
+              size: widget.artist != null ? 104 : 88,
+              favorites: widget.favorites,
+              library: widget.library,
+              round: widget.artist != null),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(widget.artist != null ? 'Artista' : widget.library ? 'Biblioteca' : 'Playlist',
+                  style: const TextStyle(color: C.sub, fontSize: 13)),
+              Text(title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 25, height: 1.15, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 5),
+              Text('${plural(all.length, 'música', 'músicas')}${total > 0 ? ' · ${fmtTotal(total)}' : ''}',
+                  style: const TextStyle(color: C.sub, fontSize: 13)),
+            ]),
+          ),
+        ]),
+      ),
+      if (widget.artist != null) _Partners(tracks: all, me: widget.artist!),
+      if (_moving != null)
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 18, 16, 10),
+          child: Text('Arraste pela alça para mudar a ordem. Vale só neste celular.', style: TextStyle(color: C.sub, fontSize: 13)),
+        )
+      else
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+          child: Row(children: [
+            ListenableBuilder(
+              listenable: player.changes,
+              builder: (context, _) => StreamBuilder<bool>(
+                stream: player.player.playingStream,
+                builder: (context, snap) => PlayCircle(
+                  playing: here && (snap.data ?? false),
+                  onTap: () => player.source == title && player.currentTrack != null
+                      ? player.toggle()
+                      : playAll(context, shown, source: title),
                 ),
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Center(
-                    child: Container(
-                      decoration: const BoxDecoration(boxShadow: [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))]),
-                      child: cover,
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  Text(repo.playlist(widget.id)?.label ?? widget.title, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 6),
-                  Text(
-                    '${plural(all.length, 'música', 'músicas')}'
-                    '${total > 0 ? ' · ${fmtTotal(total)}' : ''}'
-                    '${cached > 0 ? ' · $cached no celular' : ''}',
-                    style: const TextStyle(color: C.sub, fontSize: 13),
-                  ),
-                  const SizedBox(height: 6),
-                  Row(children: [
-                    if (pinned)
-                      const Tooltip(
-                          message: 'Baixada automaticamente (Configurações › Músicas no celular)',
-                          child: Padding(padding: EdgeInsets.only(right: 4), child: DownloadedBadge(size: 22))),
-                    const Spacer(),
-                    IconButton(
-                      iconSize: 28,
-                      tooltip: 'Aleatório',
-                      color: C.sub,
-                      icon: const Icon(Icons.shuffle),
-                      onPressed: () => _playAll(all, shuffled: true),
-                    ),
-                    const SizedBox(width: 6),
-                    StreamBuilder<bool>(
-                      stream: player.player.playingStream,
-                      builder: (context, snap) {
-                        final playingHere = isCurrentList && (snap.data ?? false);
-                        return PlayCircle(
-                          playing: playingHere,
-                          onTap: () {
-                            if (isCurrentList && player.currentTrack != null) {
-                              player.toggle();
-                            } else {
-                              _playAll(all);
-                            }
-                          },
-                        );
-                      },
-                    ),
-                  ]),
-                ]),
               ),
             ),
-            if (all.isEmpty)
-              const SliverFillRemaining(
-                hasScrollBody: false,
-                child: Center(child: Text('Lista vazia.', style: TextStyle(color: C.sub))),
-              ),
-            SliverList.builder(
-              itemCount: shown.length,
-              itemBuilder: (context, i) => TrackTile(
-                track: shown[i],
-                inList: widget.library ? null : widget.id,
-                onTap: () => _play(shown, i),
-              ),
+            IconButton(
+              tooltip: 'Tocar em ordem aleatória',
+              color: C.sub,
+              iconSize: 25,
+              icon: const Icon(Icons.shuffle),
+              onPressed: () => playAll(context, shown, source: title, shuffled: true),
             ),
-            const SliverToBoxAdapter(child: SizedBox(height: 24)),
+            const Spacer(),
+            Pill(_sort == _Sort.list ? 'Ordenar' : _sortNames[_sort]!, on: _sort != _Sort.list, onTap: () async {
+              final v = await choose(context, 'Ordenar por', [for (final e in _sortNames.entries) (e.key, e.value)], _sort);
+              if (v != null && mounted) setState(() => _sort = v);
+            }),
           ]),
+        ),
+    ]);
+  }
+
+  Widget _reorder() {
+    final ids = _moving!;
+    return SliverReorderableList(
+      itemCount: ids.length,
+      onReorderItem: (from, to) => setState(() => ids.insert(to, ids.removeAt(from))),
+      proxyDecorator: (child, _, _) => Material(color: C.card, elevation: 8, child: child),
+      itemBuilder: (context, i) {
+        final t = repo.tracks[ids[i]];
+        return KeyedSubtree(
+          key: ValueKey(ids[i]),
+          child: t == null
+              ? const SizedBox.shrink()
+              : TrackTile(track: t, onTap: () {}, selectable: false, trailing: DragHandle(index: i)),
         );
       },
     );
+  }
+}
+
+/// Alça para arrastar uma linha.
+class DragHandle extends StatelessWidget {
+  final int index;
+  const DragHandle({super.key, required this.index});
+  @override
+  Widget build(BuildContext context) => ReorderableDragStartListener(
+        index: index,
+        child: const Padding(
+          padding: EdgeInsets.fromLTRB(14, 10, 6, 10),
+          child: Icon(Icons.drag_handle, color: C.sub, semanticLabel: 'Arrastar'),
+        ),
+      );
+}
+
+/// Com quem o artista divide músicas, as parcerias mais frequentes primeiro.
+class _Partners extends StatefulWidget {
+  final List<Track> tracks;
+  final String me;
+  const _Partners({required this.tracks, required this.me});
+  @override
+  State<_Partners> createState() => _PartnersState();
+}
+
+class _PartnersState extends State<_Partners> {
+  static const _few = 6;
+  bool _all = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final me = fold(widget.me);
+    final names = <String, String>{};
+    final songs = <String, List<String>>{};
+    for (final t in widget.tracks) {
+      for (final a in artistsOf(t.artist)) {
+        final k = fold(a);
+        if (k == me) continue;
+        names.putIfAbsent(k, () => a);
+        songs.putIfAbsent(k, () => []).add(t.id);
+      }
+    }
+    if (names.isEmpty) return const SizedBox.shrink();
+    final keys = names.keys.toList();
+    final at = {for (final (i, k) in keys.indexed) k: i};
+    keys.sort((a, b) {
+      final c = songs[b]!.length.compareTo(songs[a]!.length);
+      return c != 0 ? c : at[a]!.compareTo(at[b]!);
+    });
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const SectionTitle('Canta com'),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 2, 16, 0),
+        child: Wrap(spacing: 8, runSpacing: 8, children: [
+          for (final k in _all ? keys : keys.take(_few))
+            Pill('${names[k]}  ${songs[k]!.length}',
+                leading: ListCover(trackIds: songs[k]!, size: 28, round: true), onTap: () => openArtist(names[k]!)),
+          if (keys.length > _few)
+            Pill(_all ? 'Mostrar menos' : 'Mais ${keys.length - _few}', onTap: () => setState(() => _all = !_all)),
+        ]),
+      ),
+    ]);
   }
 }

@@ -37,6 +37,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   bool _stopped = false; // encerrado (notificação removida): o sistema vê "parado"
   Duration _pendingPos = Duration.zero; // tempo de onde continuar (sessão restaurada)
   int _loadGen = 0;
+  int _next = 0; // músicas de "tocar a seguir" ainda na frente da fila
   Timer? _saveTimer;
 
   PlayerHandler(this.repo) {
@@ -132,6 +133,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
       {String? source, Duration? at, bool autoplay = true}) async {
     if (list.isEmpty) return;
     items = List.of(list);
+    _next = 0;
     this.source = source;
     start = start.clamp(0, items.length - 1);
     _makeOrder(start);
@@ -142,6 +144,124 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     } else {
       _prepare(at ?? Duration.zero);
     }
+  }
+
+  /// Músicas que ainda vão tocar, com a posição delas em [order].
+  List<(int, Track)> get upcoming => [for (var p = pos + 1; p < order.length; p++) (p, items[order[p]])];
+
+  /// Encaixa músicas depois da atual (e depois das que já foram encaixadas).
+  Future<void> playNext(List<Track> list) async {
+    if (list.isEmpty) return;
+    if (currentTrack == null) return playList(list, 0);
+    final at = order[pos] + 1 + (shuffle ? 0 : _next);
+    items.insertAll(at, list);
+    order = [for (final i in order) i >= at ? i + list.length : i];
+    order.insertAll(pos + 1 + _next, [for (var k = 0; k < list.length; k++) at + k]);
+    _next += list.length;
+    _queueChanged();
+  }
+
+  /// Tira da fila uma música que ainda vai tocar ([p]: posição em [order]). Devolve como desfazer.
+  void Function() removeFromQueue(int p) {
+    if (p <= pos || p >= order.length) return () {};
+    final before = (List.of(items), List.of(order), _next, currentTrack);
+    final i = order.removeAt(p);
+    items.removeAt(i);
+    order = [for (final x in order) x > i ? x - 1 : x];
+    if (p <= pos + _next) _next--;
+    _queueChanged();
+    return () {
+      if (!identical(currentTrack, before.$4)) return; // já passou para outra música
+      items = before.$1;
+      order = before.$2;
+      _next = before.$3;
+      _queueChanged();
+    };
+  }
+
+  /// Muda de lugar uma música que ainda vai tocar (posições em [order]).
+  void moveInQueue(int from, int to) {
+    if (from <= pos || to <= pos || from >= order.length || to >= order.length || from == to) return;
+    order.insert(to, order.removeAt(from));
+    if (!shuffle) {
+      // sem o aleatório, a ordem da lista passa a ser esta
+      items = [for (final i in order) items[i]];
+      order = List.generate(items.length, (i) => i);
+    }
+    _next = 0;
+    _queueChanged();
+  }
+
+  /// Músicas apagadas saem da fila; se a atual saiu, toca a próxima.
+  Future<void> forget(Set<String> ids) async {
+    if (!items.any((t) => ids.contains(t.id))) return;
+    final lost = currentTrack != null && ids.contains(currentTrack!.id);
+    final was = player.playing;
+    final keep = [for (final i in order) if (!ids.contains(items[i].id)) i];
+    final at = order.take(pos).where((i) => !ids.contains(items[i].id)).length;
+    final ahead = order.skip(pos + 1).take(_next).where((i) => !ids.contains(items[i].id)).length;
+    final sorted = [...keep]..sort();
+    items = [for (final i in sorted) items[i]];
+    order = [for (final i in keep) sorted.indexOf(i)];
+    pos = at;
+    _next = lost && ahead > 0 ? ahead - 1 : ahead;
+    if (!lost) return _queueChanged();
+    if (order.isEmpty) {
+      pos = -1;
+      _loadGen++;
+      _loaded = false;
+      _pendingPos = Duration.zero;
+      current.value = null;
+      _queueChanged();
+      await repo.clearSession();
+      await stop();
+      return;
+    }
+    final more = pos < order.length;
+    if (!more) pos = 0;
+    _queueChanged();
+    if (was && more) {
+      await _load(true, null);
+    } else {
+      _prepare(Duration.zero);
+      saveSession();
+    }
+  }
+
+  /// O nome da música mudou: atualiza a fila, a tela e a notificação.
+  void renamed(Track t) {
+    items = [for (final i in items) i.id == t.id ? t : i];
+    final item = mediaItem.value;
+    if (current.value?.id == t.id) {
+      current.value = t;
+      if (item != null) mediaItem.add(item.copyWith(title: t.label, artist: t.artistLabel));
+    }
+    changes.value++;
+  }
+
+  void _queueChanged() {
+    queue.add([for (final t in items) _item(t, null)]);
+    changes.value++;
+    _broadcast();
+    saveSession();
+  }
+
+  // --------------------------------------------------- timer para dormir
+  Timer? _sleepTimer;
+
+  /// Quando a música vai parar sozinha: um horário, [sleepAtEnd] (fim da atual) ou null.
+  final ValueNotifier<DateTime?> sleep = ValueNotifier(null);
+  static final sleepAtEnd = DateTime(0);
+
+  void setSleep(DateTime? when) {
+    _sleepTimer?.cancel();
+    sleep.value = when;
+    if (when == null || when == sleepAtEnd) return;
+    _sleepTimer = Timer(when.difference(DateTime.now()), () {
+      sleep.value = null;
+      Log.write('timer para dormir: pausa');
+      pause();
+    });
   }
 
   void _makeOrder(int first) {
@@ -242,6 +362,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
         p = order.length - 1;
       }
       if (repo.playable(items[order[p]])) {
+        _next = dir > 0 && p > pos ? max(0, _next - (p - pos)) : 0;
         pos = p;
         changes.value++;
         await _load(true, null);
@@ -252,6 +373,11 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   }
 
   void _onCompleted() {
+    if (sleep.value == sleepAtEnd) {
+      sleep.value = null;
+      player.pause().then((_) => player.seek(Duration.zero));
+      return;
+    }
     if (repeat == 2) {
       player.seek(Duration.zero).then((_) => player.play());
     } else {
@@ -295,6 +421,9 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   @override
   Future<void> skipToNext() => _step(1);
 
+  /// Música anterior, sem voltar ao começo da atual antes (deslizar a capa).
+  Future<void> previousTrack() => _step(-1);
+
   @override
   Future<void> skipToPrevious() async {
     if (position > const Duration(seconds: 3)) {
@@ -308,6 +437,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   Future<void> skipToQueueItem(int index) async {
     final p = order.indexOf(index);
     if (p < 0) return;
+    _next = 0;
     pos = p;
     changes.value++;
     await _load(true, null);
@@ -318,6 +448,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     if (pos >= 0) {
       _makeOrder(order[pos]);
     }
+    _next = 0;
     changes.value++;
     _broadcast(); // atualiza o botão na notificação
     saveSession();
@@ -403,6 +534,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
 
   void dispose() {
     _saveTimer?.cancel();
+    _sleepTimer?.cancel();
     player.dispose();
   }
 }

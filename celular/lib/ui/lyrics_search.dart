@@ -71,11 +71,10 @@ class _LyricsSearchScreenState extends State<LyricsSearchScreen> {
     final use = await Navigator.of(context).push<bool>(
         MaterialPageRoute(builder: (_) => _Preview(result: r, track: widget.track, match: durationMatch(r, _length))));
     if (use != true || !mounted) return;
-    await repo.saveFoundLyrics(widget.track, toLrc(r));
+    final had = (repo.tracks[widget.track.id] ?? widget.track).lyrics;
+    final undo = await repo.saveFoundLyrics(widget.track, toLrc(r));
     if (!mounted) return;
-    toast(context, repo.phoneOnly || !repo.connected
-        ? 'Letra guardada no celular.'
-        : 'Letra guardada. Ela vai para o PC na próxima sincronização.');
+    toast(context, had ? 'Letra trocada.' : 'Letra guardada.', undo: undo);
     Navigator.of(context).pop(true);
   }
 
@@ -83,7 +82,7 @@ class _LyricsSearchScreenState extends State<LyricsSearchScreen> {
   Widget build(BuildContext context) {
     final res = _results;
     return Scaffold(
-      appBar: AppBar(title: const Text('Buscar letra', style: TextStyle(fontSize: 20))),
+      appBar: AppBar(title: Text(widget.track.lyrics ? 'Trocar a letra' : 'Buscar letra', style: const TextStyle(fontSize: 20))),
       body: Column(children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
@@ -222,12 +221,21 @@ class _Preview extends StatelessWidget {
           top: false,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-            child: SizedBox(
-              width: double.infinity,
-              child: FilledButton(
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              if (track.lyrics)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                      repo.phoneOnly
+                          ? 'Esta letra toma o lugar da atual.'
+                          : 'Esta letra toma o lugar da atual neste celular, inclusive se você editou a outra à mão no PC. Dá para voltar.',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: C.sub, fontSize: 13)),
+                ),
+              FilledButton(
                 style: FilledButton.styleFrom(
                   backgroundColor: C.accent,
-                  foregroundColor: Colors.black,
+                  foregroundColor: C.ink,
                   padding: const EdgeInsets.symmetric(vertical: 14),
                   shape: const StadiumBorder(),
                   textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
@@ -235,7 +243,7 @@ class _Preview extends StatelessWidget {
                 onPressed: () => Navigator.pop(context, true),
                 child: const Text('Usar esta letra'),
               ),
-            ),
+            ]),
           ),
         ),
       ]),

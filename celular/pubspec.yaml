@@ -29,6 +29,8 @@ dev_dependencies:
   flutter_lints: ^6.0.0
   # só nos testes (simula a pasta de dados do app); já vem junto com o path_provider
   path_provider_platform_interface: any
+  # idem: simula o player de áudio; já vem junto com o just_audio
+  just_audio_platform_interface: any
   plugin_platform_interface: any
 
 flutter:

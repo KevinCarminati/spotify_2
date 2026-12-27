@@ -110,7 +110,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
             FilledButton.icon(
               style: FilledButton.styleFrom(
                 backgroundColor: C.accent,
-                foregroundColor: Colors.black,
+                foregroundColor: C.ink,
                 padding: const EdgeInsets.symmetric(vertical: 16),
                 shape: const StadiumBorder(),
                 textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),

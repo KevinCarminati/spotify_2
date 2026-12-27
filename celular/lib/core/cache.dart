@@ -106,6 +106,9 @@ class Cache extends ChangeNotifier {
         () => prefs.setString('cache.ouvidas', jsonEncode(_lastPlayed)));
   }
 
+  /// IDs das músicas ouvidas por último, da mais nova para a mais antiga.
+  List<String> get recent => (_lastPlayed.keys.toList()..sort((a, b) => _lastPlayed[b]!.compareTo(_lastPlayed[a]!)));
+
   /// ID da música a partir do nome do arquivo ("abc123.mp3", "abc123.mp3.part" → "abc123").
   static String _idOf(FileSystemEntity f) => f.uri.pathSegments.last.split('.').first;
 
@@ -444,6 +447,19 @@ class Cache extends ChangeNotifier {
     final tmp = File('${f.path}.tmp');
     await tmp.writeAsString(lrc, flush: true);
     await tmp.rename(f.path);
+    _lyrMem.remove(id);
+  }
+
+  /// Texto da letra do celular, ou null.
+  Future<String?> phoneLyricsText(String id) async {
+    final f = phoneLyricsFile(id);
+    return await f.exists() ? await f.readAsString() : null;
+  }
+
+  /// Tira a letra do celular (volta a valer a do PC, se houver).
+  Future<void> dropPhoneLyrics(String id) async {
+    final f = phoneLyricsFile(id);
+    if (await f.exists()) await f.delete();
     _lyrMem.remove(id);
   }
 
