@@ -5,9 +5,11 @@ mod editor;
 #[cfg(feature = "inspecao")]
 mod inspecao;
 mod library;
+mod link;
 mod lrclib;
 mod lyrics;
 mod organize;
+mod phone;
 mod player;
 mod queue;
 #[cfg(windows)]
@@ -17,6 +19,7 @@ mod track;
 use db::{Db, Edit, Rename, Res};
 use editor::{Doc, Translation};
 use library::{Folders, Library, Playlist};
+use link::Link;
 use player::{Cmd, Engine, Event, Saved, State};
 use serde::{Deserialize, Serialize};
 use souvlaki::{
@@ -27,7 +30,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use tauri::http::{Response, StatusCode};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow, WindowEvent};
@@ -57,6 +60,10 @@ struct Core {
     dir: PathBuf,
     /// interface suspensa (janela minimizada): não manda eventos
     asleep: AtomicBool,
+    /// ligação com o celular, ou por que ela não pôde ser criada
+    link: OnceLock<Res<Arc<Link>>>,
+    /// o celular mudou algo: falta reler
+    phone_changed: AtomicBool,
     last: Mutex<Option<State>>,
     #[cfg(windows)]
     taskbar: Mutex<Option<usize>>,
@@ -246,17 +253,25 @@ struct Prefs {
     /// pastas das músicas; None = ainda não definidas (primeira vez)
     folders: Option<Vec<PathBuf>>,
     subfolders: bool,
+    /// onde entram as músicas vindas do celular; None = a primeira pasta
+    phone_folder: Option<PathBuf>,
     /// pares de músicas que não são repetidas, embora pareçam
     distinct: HashSet<(String, String)>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { lyrics_search: "manual".into(), translation: String::new(), folders: None, subfolders: true, distinct: HashSet::new() }
+        Prefs { lyrics_search: "manual".into(), translation: String::new(), folders: None, subfolders: true, phone_folder: None, distinct: HashSet::new() }
     }
 }
 
 impl Prefs {
+    /// Onde entram as músicas do celular: sempre uma das pastas da lista, para aparecerem na biblioteca.
+    fn phone_folder(&self) -> Option<PathBuf> {
+        let all = self.folders.clone().unwrap_or_default();
+        let chosen = self.phone_folder.clone().filter(|p| all.contains(p));
+        chosen.or_else(|| all.first().cloned()).filter(|p| p.is_dir())
+    }
     fn folders(&self) -> Folders {
         Folders { list: self.folders.clone().unwrap_or_default(), sub: self.subfolders }
     }
@@ -770,7 +785,8 @@ fn watch(app: AppHandle, jobs: Receiver<Task>) {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        if with_db(&core, |db| Ok(db.changed_outside())) == Ok(true) {
+        let phone = core.phone_changed.swap(false, Ordering::Relaxed);
+        if with_db(&core, |db| Ok(db.changed_outside())) == Ok(true) || phone {
             let err = reload(&app).err();
             if err.is_some() && err != last {
                 eprintln!("recarregar: {}", err.as_deref().unwrap_or_default());
@@ -791,6 +807,138 @@ fn session_json(s: &Saved, lib: &Library) -> serde_json::Value {
         "view": view, "queue_view": view, "shuffle": s.shuffle, "repeat": s.repeat as u8,
         "queue": s.queue, "current": s.queue.get(s.index), "pos": s.pos,
     })
+}
+
+// ---------------------------------------------------------------- celular
+/// O app, para a ligação com o celular.
+struct Desk {
+    app: AppHandle,
+    lib: Lib,
+}
+
+impl phone::Host for Desk {
+    fn db(&self, f: &mut dyn FnMut(&mut Db) -> Res<()>) -> Res<()> {
+        with_db(&self.app.state::<Core>(), f)
+    }
+    fn lib(&self) -> &RwLock<Library> {
+        &self.lib
+    }
+    fn folder(&self) -> Option<PathBuf> {
+        self.app.state::<Core>().prefs.read().unwrap().phone_folder()
+    }
+    fn changed(&self, erased: Vec<String>) {
+        let core = self.app.state::<Core>();
+        if !erased.is_empty() {
+            core.send(Cmd::Forget { gone: erased });
+        }
+        core.phone_changed.store(true, Ordering::Relaxed); // relê junto, daqui a pouco (`watch`)
+    }
+    fn link_changed(&self) {
+        let _ = self.app.emit("link", ());
+    }
+}
+
+/// Endereço em que a ligação escuta. Nos testes, só neste PC.
+fn link_address() -> std::net::Ipv4Addr {
+    #[cfg(feature = "inspecao")]
+    if std::env::var_os("SINCRONIZAR_LOCAL").is_some() {
+        return std::net::Ipv4Addr::LOCALHOST;
+    }
+    std::net::Ipv4Addr::UNSPECIFIED
+}
+
+fn start_link(app: &AppHandle, dir: &std::path::Path, lib: Lib) {
+    let core = app.state::<Core>();
+    if core.read_only.is_some() || core.db.lock().unwrap().is_none() {
+        let _ = core.link.set(Err("o app não pode gravar no banco agora".into()));
+        return;
+    }
+    if let Some(folder) = core.prefs.read().unwrap().phone_folder() {
+        phone::clean_leftovers(&folder);
+    }
+    let made = Link::new(dir, Arc::new(Desk { app: app.clone(), lib }), link_address());
+    if let Ok(link) = &made {
+        let link = link.clone();
+        // à parte da interface: copiar arquivos não pode travar a tela
+        let run = move || match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
+            Ok(rt) => rt.block_on(link.run()),
+            Err(e) => eprintln!("celular: {e}"),
+        };
+        let _ = std::thread::Builder::new().name("celular".into()).spawn(run);
+    }
+    let _ = core.link.set(made);
+}
+
+fn link(core: &Core) -> Res<Arc<Link>> {
+    core.link.get().cloned().unwrap_or_else(|| Err("o app ainda está abrindo".into()))
+}
+
+#[derive(Serialize)]
+struct LinkInfo {
+    #[serde(flatten)]
+    status: link::Status,
+    /// mudanças do PC que ainda não foram para o celular
+    pending: i64,
+    folder: Option<PathBuf>,
+}
+
+#[tauri::command(async)]
+fn link_info(core: tauri::State<Core>) -> Res<LinkInfo> {
+    let link = link(&core)?;
+    let status = link.status();
+    let pending = if status.last.is_some() { with_db(&core, |db| db.changes_since(link.synced_rev()))? } else { 0 };
+    let folder = core.prefs.read().unwrap().phone_folder();
+    Ok(LinkInfo { status, pending, folder })
+}
+
+#[derive(Serialize)]
+struct Pairing {
+    /// QR code: linhas de quadradinhos
+    code: Vec<Vec<bool>>,
+    seconds: u64,
+    /// só nos testes automáticos
+    #[cfg(feature = "inspecao")]
+    text: String,
+}
+
+#[tauri::command(async)]
+fn link_pair(core: tauri::State<Core>) -> Res<Pairing> {
+    let (text, seconds) = link(&core)?.pair_start()?;
+    Ok(Pairing {
+        code: link::qr(&text)?,
+        seconds,
+        #[cfg(feature = "inspecao")]
+        text,
+    })
+}
+
+#[tauri::command(async)]
+fn link_pair_stop(core: tauri::State<Core>) -> Res<()> {
+    link(&core).map(|l| l.pair_stop())
+}
+
+#[tauri::command(async)]
+fn link_forget(core: tauri::State<Core>) -> Res<()> {
+    link(&core)?.forget()
+}
+
+#[tauri::command(async)]
+fn link_cancel(core: tauri::State<Core>) -> Res<()> {
+    link(&core).map(|l| l.cancel())
+}
+
+/// Pasta das músicas vindas do celular (uma das pastas da lista).
+#[tauri::command(async)]
+fn link_folder(core: tauri::State<Core>, path: PathBuf) -> Res<()> {
+    let all = {
+        let mut p = core.prefs.write().unwrap();
+        if !p.folders.as_ref().is_some_and(|f| f.contains(&path)) {
+            return Err("essa pasta não está na lista".into());
+        }
+        p.phone_folder = Some(path);
+        p.clone()
+    };
+    save_prefs(&core.dir, &all)
 }
 
 // ---------------------------------------------------------------- eventos do player
@@ -1047,6 +1195,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         checked: Mutex::new(Instant::now()),
         dir: dir.clone(),
         asleep: AtomicBool::new(false),
+        link: OnceLock::new(),
+        phone_changed: AtomicBool::new(false),
         last: Mutex::new(None),
         #[cfg(windows)]
         taskbar: Mutex::new(None),
@@ -1065,6 +1215,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if media.lock().unwrap().is_none() {
         eprintln!("controle de mídia do Windows indisponível");
     }
+
+    start_link(app.handle(), &dir, lib.clone());
 
     let handle = app.handle().clone();
     let engine = Engine::new(
@@ -1133,6 +1285,7 @@ pub fn run() {
             lyrics_of, lyrics_search, lyrics_use, lyrics_write, lyrics_pick, fullscreen,
             editor_open, editor_text, editor_paste, editor_save, editor_export, editor_dirty, quit,
             settings, folder_add, folder_remove, folder_sub, open_backups,
+            link_info, link_pair, link_pair_stop, link_forget, link_cancel, link_folder,
             organize, set_distinct, keep_only, erase, name_check, rename_songs
         ])
         .setup(setup)

@@ -63,6 +63,17 @@ enum Step {
     Names(Vec<Rename>),
 }
 
+/// Mudança feita no celular numa playlist ou nas favoritas.
+#[derive(Debug, Deserialize)]
+pub struct Change {
+    pub op: String,
+    pub list: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub tracks: Vec<String>,
+}
+
 /// O que foi desfeito.
 #[derive(Debug, PartialEq)]
 pub struct Undone {
@@ -297,6 +308,126 @@ impl Db {
         Ok(found.into_iter().map(|(id, p)| (old[id].clone(), p)).collect())
     }
 
+    // ------------------------------------------------------------- celular
+    pub fn revision(&self) -> i64 {
+        self.rev().parse().unwrap_or(0)
+    }
+
+    pub fn path_of(&self, id: &str) -> Res<Option<PathBuf>> {
+        let p = self.con.query_row("SELECT path FROM tracks WHERE id = ?", [id], |r| r.get::<_, String>(0));
+        Ok(p.optional().map_err(msg)?.map(PathBuf::from))
+    }
+
+    /// (id, caminho, tamanho, impressão digital, o app procurou e não achou)
+    #[allow(clippy::type_complexity)]
+    pub fn for_phone(&self) -> Res<Vec<(String, PathBuf, Option<i64>, Option<String>, bool)>> {
+        let mut st = self.con.prepare("SELECT id, path, size, fp, missing FROM tracks").map_err(msg)?;
+        let get = |r: &rusqlite::Row| Ok((r.get(0)?, PathBuf::from(r.get::<_, String>(1)?), r.get(2)?, r.get(3)?, r.get(4)?));
+        let rows = st.query_map([], get).map_err(msg)?;
+        rows.collect::<Result<_, _>>().map_err(msg)
+    }
+
+    /// IDs apagados de propósito: `kind` é "erased" (músicas) ou "playlist".
+    pub fn deleted(&self, kind: &str) -> Res<Vec<String>> {
+        let mut st = self.con.prepare("SELECT id FROM deleted WHERE kind = ?").map_err(msg)?;
+        let rows = st.query_map([kind], |r| r.get(0)).map_err(msg)?;
+        rows.collect::<Result<_, _>>().map_err(msg)
+    }
+
+    /// Música com o arquivo no lugar e a mesma impressão digital.
+    pub fn find_print(&self, size: i64, hash: &str) -> Res<Option<String>> {
+        let mut st = self.con.prepare("SELECT id, path FROM tracks WHERE size = ? AND fp = ? AND missing = 0").map_err(msg)?;
+        let rows = st.query_map(params![size, hash], |r| Ok((r.get(0)?, r.get::<_, String>(1)?))).map_err(msg)?;
+        let all: Vec<(String, String)> = rows.collect::<Result<_, _>>().map_err(msg)?;
+        Ok(all.into_iter().find(|(_, p)| Path::new(p).is_file()).map(|x| x.0))
+    }
+
+    /// Outra música do banco já usa este caminho.
+    pub fn path_taken(&self, path: &Path, except: &str) -> Res<bool> {
+        let mut st = self.con.prepare("SELECT 1 FROM tracks WHERE pkey = ? AND id != ?").map_err(msg)?;
+        st.exists([norm(path).as_str(), except]).map_err(msg)
+    }
+
+    /// Música que chegou do celular, com o ID que ela tem lá. Se ela já existia aqui (o arquivo tinha
+    /// sumido, ou foi apagada e o usuário escolheu manter), volta com o mesmo ID.
+    pub fn receive(&mut self, id: &str, path: &Path, size: i64, hash: &str, now: f64) -> Res<()> {
+        self.write(|con, rev| {
+            con.execute(
+                "INSERT INTO tracks (id, path, pkey, size, fp, missing, added, rev) VALUES (?, ?, ?, ?, ?, 0, ?, ?) \
+                 ON CONFLICT (id) DO UPDATE SET path = excluded.path, pkey = excluded.pkey, size = excluded.size, \
+                 fp = excluded.fp, missing = 0, rev = excluded.rev",
+                params![id, path.to_string_lossy(), norm(path), size, hash, now, rev],
+            )?;
+            con.execute("DELETE FROM deleted WHERE kind = 'erased' AND id = ?", [id])?;
+            set_meta(con, "uploads_rev", &rev.to_string())?;
+            set_meta(con, "lists_rev", &rev.to_string())?;
+            Ok(true)
+        })
+    }
+
+    /// Aplica as mudanças do celular, na ordem (`apply_changes` no Python): o que entrou lá entra
+    /// aqui sem repetir, o que saiu lá sai. A ordem das músicas não muda. Não entra no "Desfazer".
+    pub fn apply_changes(&mut self, changes: &[Change]) -> Res<usize> {
+        let mut applied = 0;
+        self.write(|con, rev| {
+            for c in changes.iter().filter(|c| c.list == FAVORITES || crate::phone::is_id(&c.list)) {
+                let find = |con: &Connection| snap(con, &c.list);
+                let mut now = find(con)?;
+                if now.is_none() && c.list == FAVORITES && c.op == "add" {
+                    con.execute("INSERT INTO playlists (id, name, kind, pos, rev) VALUES (?, 'Favoritas', 'favorites', -1, ?)", params![c.list, rev])?;
+                    now = find(con)?;
+                }
+                let name = c.name.clone().unwrap_or_default();
+                match (c.op.as_str(), now) {
+                    ("create", None) if c.list != FAVORITES => {
+                        let pos: i64 = con.query_row("SELECT COALESCE(MAX(pos), -1) + 1 FROM playlists", [], |r| r.get(0))?;
+                        let name = phone_name(con, &name, &c.list)?.unwrap_or_else(|| "Nova playlist".into());
+                        con.execute("INSERT INTO playlists (id, name, kind, pos, rev) VALUES (?, ?, 'playlist', ?, ?)", params![c.list, name, pos, rev])?;
+                        con.execute("DELETE FROM deleted WHERE kind = 'playlist' AND id = ?", [&c.list])?;
+                    }
+                    ("rename", Some(l)) if l.kind == "playlist" => match phone_name(con, &name, &c.list)? {
+                        Some(n) if n != l.name => drop(con.execute("UPDATE playlists SET name = ?, rev = ? WHERE id = ?", params![n, rev, c.list])?),
+                        _ => continue,
+                    },
+                    ("delete", Some(l)) if l.kind == "playlist" => delete_list(con, &c.list, rev)?,
+                    ("add", Some(l)) => {
+                        let mut seen: HashSet<&String> = l.items.iter().collect();
+                        let mut st = con.prepare("SELECT 1 FROM tracks WHERE id = ?")?;
+                        let mut all = l.items.clone();
+                        for t in &c.tracks {
+                            if seen.insert(t) && st.exists([t])? {
+                                all.push(t.clone());
+                            }
+                        }
+                        if all.len() == l.items.len() {
+                            continue;
+                        }
+                        set_items(con, &c.list, &all, rev)?;
+                    }
+                    ("remove", Some(l)) => {
+                        let left: Vec<String> = l.items.iter().filter(|t| !c.tracks.contains(t)).cloned().collect();
+                        if left.len() == l.items.len() {
+                            continue;
+                        }
+                        set_items(con, &c.list, &left, rev)?;
+                    }
+                    _ => continue, // playlist apagada aqui, ou pedido que não existe
+                }
+                applied += 1;
+            }
+            set_meta(con, "lists_rev", &rev.to_string())?;
+            Ok(applied > 0)
+        })?;
+        Ok(applied)
+    }
+
+    /// Quantas músicas e playlists mudaram depois da revisão `rev`.
+    pub fn changes_since(&self, rev: i64) -> Res<i64> {
+        let sql = "SELECT (SELECT count(*) FROM tracks WHERE rev > ?1 AND missing = 0) + \
+                   (SELECT count(*) FROM playlists WHERE rev > ?1) + (SELECT count(*) FROM deleted WHERE rev > ?1 AND kind != 'track')";
+        self.con.query_row(sql, [rev], |r| r.get(0)).map_err(msg)
+    }
+
     // ----------------------------------------------------------- playlists
     pub fn playlists(&self) -> Res<Vec<Playlist>> {
         let run = || -> rusqlite::Result<Vec<Playlist>> {
@@ -453,7 +584,7 @@ impl Db {
         Ok((done, failed))
     }
 
-    fn rename_files(&mut self, moves: Vec<Rename>) -> Res<(Vec<Rename>, Vec<String>)> {
+    pub fn rename_files(&mut self, moves: Vec<Rename>) -> Res<(Vec<Rename>, Vec<String>)> {
         let (mut done, mut failed) = (vec![], vec![]);
         for m in moves {
             match self.rename_one(&m) {
@@ -748,6 +879,23 @@ fn swap(have: &[String], keep: Option<&str>, gone: &[String]) -> Vec<String> {
         }
     }
     out
+}
+
+/// Nome vindo do celular, limpo; se já houver uma playlist com ele, ganha "(celular)".
+fn phone_name(con: &Connection, name: &str, id: &str) -> rusqlite::Result<Option<String>> {
+    if let Ok(n) = free_name(con, name, id)? {
+        return Ok(Some(n));
+    }
+    for extra in std::iter::once(" (celular)".to_string()).chain((2..100).map(|n| format!(" (celular {n})"))) {
+        if name.trim().is_empty() || name.trim().starts_with("__") {
+            break;
+        }
+        let short: String = name.trim().chars().take(NAME_MAX - extra.len()).collect();
+        if let Ok(n) = free_name(con, &(short + &extra), id)? {
+            return Ok(Some(n));
+        }
+    }
+    Ok(None)
 }
 
 fn moved(have: &[String], tracks: &[String], before: Option<&String>) -> Vec<String> {

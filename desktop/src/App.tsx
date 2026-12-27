@@ -13,8 +13,9 @@ import { EditName } from "./EditName";
 import { LyricsPanel } from "./Lyrics";
 import { LyricsSearch } from "./LyricsSearch";
 import { Organize } from "./Organize";
+import { Pair, watchPhone } from "./Phone";
 import {
-  artists, ask, drag, editing, FAVORITES, lastPlace, library, lyricsAt, lyricsSearch, menu, naming, plain, rescan, searching, send, showLyrics, state, toast, undo, useValue,
+  artists, ask, drag, editing, FAVORITES, lastPlace, library, lyricsAt, lyricsSearch, menu, naming, pairing, plain, rescan, searching, send, showLyrics, state, toast, undo, useValue,
 } from "./store";
 import { TrackList } from "./TrackList";
 
@@ -90,6 +91,8 @@ export function App() {
   const lyricsFor = useValue(lyricsSearch);
   const edited = useValue(editing);
   const renaming = useValue(naming);
+  const connecting = useValue(pairing);
+  useEffect(watchPhone, []);
   const [page, setPage] = useState<Page | null>(null);
   const people = useValue(artists);
   const behind = lyrics === "center" || lyrics === "full"; // a letra está por cima da lista
@@ -144,6 +147,7 @@ export function App() {
       {openMenu && <Menu at={openMenu} onClose={() => menu.set(null)} />}
       {lyricsFor && <LyricsSearch key={lyricsFor} id={lyricsFor} onClose={() => lyricsSearch.set(null)} />}
       {renaming && <EditName key={renaming.id} song={renaming} onClose={() => naming.set(null)} />}
+      {connecting && <Pair onClose={() => pairing.set(false)} />}
       {question && <Prompt ask={question} onClose={() => ask.set(null)} />}
     </div>
   );

@@ -444,3 +444,18 @@ h2 + .twins { border-top: 0; }
   .cover[data-artist] { gap: 16px; }
   .cover[data-artist] > .art { width: 96px; height: 96px; }
 }
+
+/* ---------------------------------------------------------------- celular */
+.gear.sync { padding-block: 9px; text-align: left; }
+.gear.sync > svg { color: var(--accent); }
+.gear.sync .names { flex: 1; }
+.gear.sync .names strong { font-weight: 400; color: inherit; }
+.gear.sync .names > span { font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.sync-bar { display: block; height: 3px; margin-top: 5px; border-radius: 2px; background: #ffffff2b; }
+.sync-bar i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
+dialog.pair > div { padding: 22px; }
+dialog.pair .note { margin-right: auto; align-self: center; color: var(--soft); font-size: 13px; font-variant-numeric: tabular-nums; }
+.qr { position: relative; display: grid; place-items: center; width: 232px; height: 232px; margin: 18px auto 0; border-radius: 10px; background: #fff; overflow: hidden; }
+.qr svg { width: 100%; height: 100%; fill: #000; }
+.qr[data-old] svg { opacity: 0.08; }
+.qr .solid { position: absolute; }

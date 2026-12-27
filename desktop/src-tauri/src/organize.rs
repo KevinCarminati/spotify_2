@@ -430,7 +430,7 @@ pub fn trash(gone: &[PathBuf]) -> Res<()> {
 }
 
 /// Lixeira do Windows. Com SPOTIFY2_SEM_LIXEIRA=1 (testes), apaga direto, como no Python.
-fn recycle(files: &[PathBuf]) -> Res<()> {
+pub fn recycle(files: &[PathBuf]) -> Res<()> {
     if std::env::var_os("SPOTIFY2_SEM_LIXEIRA").is_some_and(|v| v == "1") {
         return files.iter().try_for_each(std::fs::remove_file).map_err(|e| format!("não foi possível apagar ({e})"));
     }

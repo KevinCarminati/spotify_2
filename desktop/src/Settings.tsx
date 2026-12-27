@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import { FolderOpen, FolderPlus, X } from "lucide-react";
+import { FolderOpen, FolderPlus, QrCode, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
+import { usePhoneSettings } from "./Phone";
 import { attempt, library, notify, plural, prefs, rescan, setPrefs, useValue, type Prefs } from "./store";
 
 type Info = {
@@ -57,6 +58,7 @@ export function Settings({ covered }: { covered: boolean }) {
     change(() => invoke("folder_remove", { path }).then(() => notify(`“${name}” saiu da lista. Nenhum arquivo foi apagado.`)));
   const mode = SEARCH.find((m) => m[0] === pref.lyricsSearch) ?? SEARCH[0];
   const lost = info?.missing.length ?? 0;
+  const phone = usePhoneSettings(info?.folders ?? []);
 
   return (
     <main className="panel settings" inert={covered}>
@@ -102,6 +104,20 @@ export function Settings({ covered }: { covered: boolean }) {
             </div>
           </Line>
         </section>
+        {phone && (
+          <section aria-labelledby="s-celular">
+            <h2 id="s-celular">Celular</h2>
+            <Line title={phone.title} note={phone.note}>
+              {phone.phone ? <button className="soft" onClick={phone.forget}>Esquecer este celular</button>
+                : <button className="soft" onClick={phone.connect}><QrCode size={17} /> Conectar</button>}
+            </Line>
+            {phone.phone && (
+              <Line title="Músicas vindas do celular" note={phone.folder ? `Entram na pasta “${phone.folder}”.` : "Adicione uma pasta em Músicas para poder receber."}>
+                {phone.change && <button className="soft" onClick={phone.change}>Trocar pasta</button>}
+              </Line>
+            )}
+          </section>
+        )}
         <section aria-labelledby="s-copias">
           <h2 id="s-copias">Cópias de segurança</h2>
           <Line title={info.backup ? `Última: ${when(info.backup)}` : "Nenhuma ainda"}

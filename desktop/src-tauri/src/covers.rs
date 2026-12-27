@@ -14,7 +14,8 @@ pub struct Info {
     pub cover: bool,
 }
 
-fn picture(path: &Path) -> Option<Vec<u8>> {
+/// A capa como está no arquivo.
+pub fn picture(path: &Path) -> Option<Vec<u8>> {
     let file = Probe::open(path).ok()?.options(ParseOptions::new().read_properties(false)).read().ok()?;
     let data = file.tags().iter().flat_map(|t| t.pictures()).next()?.data().to_vec();
     Some(data)

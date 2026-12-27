@@ -79,6 +79,18 @@ export const menu = value<MenuAt | null>(null);
 export const ask = value<Ask | null>(null);
 /** música na janela "Editar nome" */
 export const naming = value<Naming | null>(null);
+/** celular pareado e andamento da sincronização; null = o app não pode sincronizar agora */
+export type LinkInfo = {
+  phone: { name: string; since: number } | null;
+  last: number | null;
+  progress: { step: "receive" | "send" | "lists"; done: number; total: number } | null;
+  error: string | null;
+  pending: number;
+  folder: string | null;
+};
+export const linkInfo = value<LinkInfo | null>(null);
+/** janela do QR code aberta */
+export const pairing = value(false);
 /** busca global; `focus` aumenta a cada Ctrl+K, para o cursor voltar ao campo */
 export const searching = value({ text: "", focus: 0 });
 /** páginas de artista abertas, uma por cima da outra; por baixo fica a tela de onde se veio, como estava */

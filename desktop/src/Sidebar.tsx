@@ -2,6 +2,7 @@ import { FilePlus2, Heart, Library, PanelLeft, Pencil, Play, Plus, Search, Setti
 import type { MouseEvent, ReactNode } from "react";
 import { Art } from "./Art";
 import type { Item } from "./Menu";
+import { SyncButton } from "./Phone";
 import {
   addFiles, askNewList, askRename, deleteList, drag, FAVORITES, library, menu, plural, send, state, useValue, type Playlist,
 } from "./store";
@@ -59,6 +60,7 @@ export function Sidebar({ view, onView, small, onSmall, page, onPage }: Props) {
             p.favorites ? heart
               : <Art track={p.tracks.map((id) => tracks.get(id)).find((t) => t?.cover) ?? tracks.get(p.tracks[0])} />, p))}
       </ul>
+      <SyncButton small={small} />
       {([["organize", "Organizar", WandSparkles], ["settings", "Configurações", Settings]] as const).map(([id, name, Icon]) => (
         <button key={id} className="gear" aria-current={page === id ? "page" : undefined} title={small ? name : undefined} onClick={() => onPage(id)}>
           <Icon size={20} /><span>{name}</span>
