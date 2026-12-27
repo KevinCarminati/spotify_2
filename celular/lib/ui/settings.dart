@@ -70,7 +70,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 leading: Icon(repo.connected ? Icons.computer : Icons.qr_code_scanner, color: C.accent),
                 title: Text(repo.link?.name ?? 'Nenhum PC conectado'),
                 subtitle: Text(
-                    '${syncNote()}\nOs dois só conversam quando você toca em Sincronizar, na rede de casa.',
+                    '${syncNote()}\nOs dois só conversam quando você toca em Sincronizar aqui e no PC, na rede de casa.',
                     style: const TextStyle(color: C.sub)),
                 isThreeLine: true,
               ),

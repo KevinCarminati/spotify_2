@@ -83,7 +83,11 @@ export const naming = value<Naming | null>(null);
 export type LinkInfo = {
   phone: { name: string; since: number } | null;
   last: number | null;
-  progress: { step: "receive" | "send" | "lists"; done: number; total: number } | null;
+  progress: { step: "receive" | "send" | "lists" | "ask"; done: number; total: number } | null;
+  /** clicou no PC; falta tocar no celular */
+  waiting: boolean;
+  /** o que mudou na última sincronização */
+  summary: string[];
   error: string | null;
   pending: number;
   folder: string | null;
@@ -91,6 +95,8 @@ export type LinkInfo = {
 export const linkInfo = value<LinkInfo | null>(null);
 /** janela do QR code aberta */
 export const pairing = value(false);
+/** janela da sincronização: esperando o celular, ele não apareceu, ou o resumo */
+export const syncing = value<"wait" | "late" | "done" | null>(null);
 /** busca global; `focus` aumenta a cada Ctrl+K, para o cursor voltar ao campo */
 export const searching = value({ text: "", focus: 0 });
 /** páginas de artista abertas, uma por cima da outra; por baixo fica a tela de onde se veio, como estava */

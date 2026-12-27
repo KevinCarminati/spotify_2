@@ -5,8 +5,9 @@
 //!   conexão, quem não o apresentar;
 //! - tudo passa por TLS 1.3. Achar o aparelho na rede (`Finder`) só diz onde ele está, nunca quem é.
 //!
-//! A porta só fica aberta com um celular pareado ou com o QR code na tela. O que o celular pode
-//! pedir está em `phone.rs`.
+//! A porta fica fechada. Só abre quando o usuário clica em Sincronizar aqui (ou mostra o QR code) e
+//! fecha no fim: a sincronização pede um clique em cada aparelho. O que o celular pode pedir está em
+//! `phone.rs`.
 use crate::db::{seconds, Res};
 use crate::phone::{self, Host};
 use http_body_util::BodyExt;
@@ -23,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, UdpSocket};
@@ -30,6 +32,10 @@ use tokio::sync::{watch, Semaphore};
 
 const PAIR_TIME: Duration = Duration::from_secs(120);
 const PAIR_TRIES: u32 = 5;
+/// depois do clique no PC, quanto esperar pelo toque no celular
+const WAIT_TIME: Duration = Duration::from_secs(120);
+/// sem notícia do celular por este tempo e sem conexão aberta: ele sumiu
+const SILENCE: Duration = Duration::from_secs(45);
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const MAX_CONNECTIONS: usize = 8;
 /// pergunta "onde está este PC?" na rede: marca + começo da impressão digital procurada
@@ -66,7 +72,8 @@ struct Pairing {
 /// Andamento de uma sincronização, para a tela.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Progress {
-    /// "receive" (músicas para o PC), "send" (para o celular) ou "lists"
+    /// "receive" (músicas para o PC), "send" (para o celular), "lists" ou "ask" (a pergunta antes de
+    /// apagar está na tela do celular)
     pub step: String,
     pub done: u32,
     pub total: u32,
@@ -78,8 +85,10 @@ pub struct Status {
     pub phone: Option<Phone>,
     pub last: Option<f64>,
     pub progress: Option<Progress>,
-    /// a porta está aberta
-    pub open: bool,
+    /// o usuário clicou aqui; falta tocar no celular
+    pub waiting: bool,
+    /// resumo da última sincronização desde que o app abriu
+    pub summary: Vec<String>,
     pub error: Option<String>,
 }
 
@@ -90,6 +99,8 @@ pub struct Link {
     run: Mutex<Run>,
     /// a porta deve estar aberta
     want: watch::Sender<bool>,
+    /// conexões do celular abertas agora
+    live: AtomicUsize,
     host: Arc<dyn Host>,
     tls: Arc<ServerConfig>,
     print: [u8; 32],
@@ -101,6 +112,11 @@ struct Run {
     progress: Option<Progress>,
     heard: Option<Instant>,
     cancelled: bool,
+    /// até quando o celular pode começar
+    waiting: Option<Instant>,
+    /// acabou, mas a última resposta ainda precisa chegar ao celular
+    closing: Option<Instant>,
+    summary: Vec<String>,
     open: bool,
     error: Option<String>,
 }
@@ -226,7 +242,7 @@ impl Link {
             }
         };
         if conf.port == 0 {
-            conf.port = rand::random_range(49152..65000);
+            conf.port = new_port();
         }
         let print = Sha256::digest(&cert).into();
         let crypto = Arc::new(aws_lc_rs::default_provider());
@@ -252,7 +268,8 @@ impl Link {
             tls.max_early_data_size = 0;
             Link {
                 file,
-                want: watch::channel(conf.phone.is_some()).0,
+                want: watch::channel(false).0,
+                live: AtomicUsize::new(0),
                 conf: Mutex::new(conf),
                 pairing: Mutex::default(),
                 run: Mutex::default(),
@@ -279,7 +296,7 @@ impl Link {
     pub fn status(&self) -> Status {
         let conf = self.conf.lock().unwrap().clone();
         let run = self.run.lock().unwrap();
-        Status { phone: conf.phone, last: conf.last, progress: run.progress.clone(), open: run.open, error: run.error.clone() }
+        Status { phone: conf.phone, last: conf.last, progress: run.progress.clone(), waiting: run.waiting.is_some(), summary: run.summary.clone(), error: run.error.clone() }
     }
 
     /// Revisão do banco na última sincronização.
@@ -298,7 +315,11 @@ impl Link {
     }
 
     fn refresh_want(&self) {
-        let want = self.is_pairing() || self.conf.lock().unwrap().phone.is_some();
+        let want = self.is_pairing() || {
+            let run = self.run.lock().unwrap();
+            let now = Instant::now();
+            run.progress.is_some() || run.waiting.is_some_and(|t| t > now) || run.closing.is_some_and(|t| t > now)
+        };
         self.want.send_if_modified(|w| std::mem::replace(w, want) != want);
     }
 
@@ -312,12 +333,29 @@ impl Link {
         if ips.is_empty() {
             return Err("este PC não está em nenhuma rede local; conecte ao Wi-Fi ou ao cabo".into());
         }
+        self.check_port()?;
         let code = hex(&rand::random::<[u8; 16]>());
         *self.pairing.lock().unwrap() =
             Some(Pairing { code: Sha256::digest(code.as_bytes()).into(), until: Instant::now() + PAIR_TIME, tries: 0 });
         self.refresh_want();
         let port = self.conf.lock().unwrap().port;
         Ok((format!("spotify2://parear?v=1&h={}&p={port}&f={}&c={code}", ips.join(","), hex(&self.print)), PAIR_TIME.as_secs()))
+    }
+
+    /// Outro programa pode ter ficado com a porta. Só dá para trocar aqui: o celular fica sabendo da
+    /// porta pelo QR code.
+    fn check_port(&self) -> Res<()> {
+        if self.run.lock().unwrap().open {
+            return Ok(());
+        }
+        let free = |p: u16| std::net::TcpListener::bind((self.bind, p)).is_ok() && std::net::UdpSocket::bind((self.bind, p)).is_ok();
+        let port = self.conf.lock().unwrap().port;
+        if free(port) {
+            return Ok(());
+        }
+        let new = (0..20).map(|_| new_port()).find(|p| free(*p)).ok_or("nenhuma porta livre neste PC")?;
+        self.conf.lock().unwrap().port = new;
+        self.save()
     }
 
     pub fn pair_stop(&self) {
@@ -345,6 +383,7 @@ impl Link {
             (conf.last, conf.rev) = (None, 0);
         }
         self.save()?;
+        self.run.lock().unwrap().waiting = Some(Instant::now() + WAIT_TIME); // mostrar o QR code vale como o clique
         self.refresh_want();
         self.host.link_changed();
         let pem = |tag: &str, der: &[u8]| pem::encode(&pem::Pem::new(tag, der));
@@ -362,20 +401,52 @@ impl Link {
             conf.phone = None;
             (conf.last, conf.rev) = (None, 0);
         }
-        self.run.lock().unwrap().progress = None;
+        {
+            let mut run = self.run.lock().unwrap();
+            *run = Run { open: run.open, ..Run::default() };
+        }
         self.refresh_want();
         self.host.link_changed();
         self.save()
     }
 
     // ------------------------------------------------------------- andamento
-    pub fn begin(&self) {
+    /// Clique em Sincronizar no PC: abre a porta e espera o toque no celular.
+    pub fn start(&self) -> Res<()> {
+        if self.conf.lock().unwrap().phone.is_none() {
+            return Err("nenhum celular conectado".into());
+        }
+        {
+            let mut run = self.run.lock().unwrap();
+            if run.progress.is_none() {
+                run.waiting = Some(Instant::now() + WAIT_TIME);
+                run.summary.clear();
+            }
+        }
+        self.refresh_want();
+        self.host.link_changed();
+        Ok(())
+    }
+
+    /// O celular quer começar. Só vale depois do clique no PC, ou se ele voltou no meio de uma
+    /// sincronização (o Wi-Fi caiu). Devolve se pode.
+    pub fn begin(&self) -> bool {
         let mut run = self.run.lock().unwrap();
+        if run.progress.is_none() && run.waiting.take().is_none_or(|t| t <= Instant::now()) {
+            return false;
+        }
+        run.waiting = None;
+        run.closing = None;
         run.cancelled = false;
         run.heard = Some(Instant::now());
         run.progress = Some(Progress { step: "lists".into(), done: 0, total: 0 });
         drop(run);
         self.host.link_changed();
+        true
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.run.lock().unwrap().progress.is_some()
     }
 
     pub fn progress(&self, p: Progress) {
@@ -388,8 +459,13 @@ impl Link {
         }
     }
 
-    pub fn finish(&self, rev: i64) -> Res<()> {
-        self.run.lock().unwrap().progress = None;
+    pub fn finish(&self, rev: i64, summary: Vec<String>) -> Res<()> {
+        {
+            let mut run = self.run.lock().unwrap();
+            run.progress = None;
+            run.closing = Some(Instant::now() + Duration::from_secs(5));
+            run.summary = summary.into_iter().take(12).map(|l| l.chars().filter(|c| !c.is_control()).take(200).collect()).collect();
+        }
         {
             let mut conf = self.conf.lock().unwrap();
             (conf.last, conf.rev) = (Some(seconds()), rev);
@@ -398,11 +474,17 @@ impl Link {
         self.save()
     }
 
-    /// Cancelar pelo PC: os próximos pedidos desta sincronização são recusados.
+    /// Cancelar pelo PC: para de esperar, ou recusa os próximos pedidos desta sincronização. A porta
+    /// ainda fica um pouco aberta, para o celular saber o motivo.
     pub fn cancel(&self) {
         let mut run = self.run.lock().unwrap();
-        run.cancelled = run.progress.take().is_some();
+        run.waiting = None;
+        if run.progress.take().is_some() {
+            run.cancelled = true;
+            run.closing = Some(Instant::now() + Duration::from_secs(30));
+        }
         drop(run);
+        self.refresh_want();
         self.host.link_changed();
     }
 
@@ -413,12 +495,18 @@ impl Link {
     /// O celular sumiu no meio (Wi-Fi caiu, app fechado): tira o andamento da tela.
     fn tidy(&self) {
         let mut run = self.run.lock().unwrap();
-        if run.progress.is_some() && run.heard.is_none_or(|h| h.elapsed() > Duration::from_secs(45)) {
-            run.progress = None;
-            drop(run);
+        // uma música grande passa desse tempo sem pedido novo, mas com a conexão aberta
+        let gone = run.heard.is_none_or(|h| h.elapsed() > SILENCE) && self.live.load(Ordering::Relaxed) == 0;
+        let lost = gone && run.progress.take().is_some();
+        let late = run.waiting.is_some_and(|t| t <= Instant::now());
+        if late {
+            run.waiting = None;
+        }
+        drop(run);
+        if lost || late {
             self.host.link_changed();
         }
-        self.refresh_want(); // o QR code pode ter vencido
+        self.refresh_want(); // o QR code ou a espera podem ter vencido
     }
 
     // ------------------------------------------------------------- rede
@@ -445,7 +533,8 @@ impl Link {
             let failed = error.is_some();
             self.set_open(false, error);
             if failed {
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                tokio::time::sleep(Duration::from_secs(2)).await; // a porta pode vagar
+                self.tidy();
             }
         }
     }
@@ -459,18 +548,7 @@ impl Link {
 
     async fn open(&self) -> std::io::Result<(TcpListener, UdpSocket)> {
         let port = self.conf.lock().unwrap().port;
-        let both = |port: u16| async move { Ok((TcpListener::bind((self.bind, port)).await?, UdpSocket::bind((self.bind, port)).await?)) };
-        match both(port).await {
-            Err(_) if !self.is_pairing() => {
-                // outro programa pegou a porta: usa outra, e o celular acha perguntando na rede
-                let new = rand::random_range(49152..65000);
-                let got = both(new).await?;
-                self.conf.lock().unwrap().port = new;
-                let _ = self.save();
-                Ok(got)
-            }
-            r => r,
-        }
+        Ok((TcpListener::bind((self.bind, port)).await?, UdpSocket::bind((self.bind, port)).await?))
     }
 
     async fn watch_time(&self) {
@@ -535,6 +613,8 @@ impl Link {
             let (me, cert) = (me.clone(), cert.clone());
             async move { Ok::<_, std::convert::Infallible>(me.route(cert.as_deref(), req).await) }
         });
+        self.live.fetch_add(1, Ordering::Relaxed);
+        let _live = Live(self.clone());
         let _ = hyper::server::conn::http1::Builder::new()
             .timer(TokioTimer::new())
             .header_read_timeout(Duration::from_secs(60))
@@ -569,6 +649,19 @@ impl Link {
         self.run.lock().unwrap().heard = Some(Instant::now());
         phone::handle(&self, self.host.clone(), req).await
     }
+}
+
+/// Conta uma conexão enquanto existir, mesmo que ela seja derrubada no meio.
+struct Live(Arc<Link>);
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.0.live.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Fora da faixa que o Windows empresta aos outros programas: a nossa fica fechada quase sempre.
+fn new_port() -> u16 {
+    rand::random_range(30000..49000)
 }
 
 /// QR code como linhas de quadradinhos (true = escuro).

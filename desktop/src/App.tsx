@@ -13,9 +13,9 @@ import { EditName } from "./EditName";
 import { LyricsPanel } from "./Lyrics";
 import { LyricsSearch } from "./LyricsSearch";
 import { Organize } from "./Organize";
-import { Pair, watchPhone } from "./Phone";
+import { Pair, SyncDialog, watchPhone } from "./Phone";
 import {
-  artists, ask, drag, editing, FAVORITES, lastPlace, library, lyricsAt, lyricsSearch, menu, naming, pairing, plain, rescan, searching, send, showLyrics, state, toast, undo, useValue,
+  artists, ask, drag, editing, FAVORITES, lastPlace, library, lyricsAt, lyricsSearch, menu, naming, pairing, plain, rescan, searching, send, showLyrics, state, syncing, toast, undo, useValue,
 } from "./store";
 import { TrackList } from "./TrackList";
 
@@ -92,6 +92,7 @@ export function App() {
   const edited = useValue(editing);
   const renaming = useValue(naming);
   const connecting = useValue(pairing);
+  const sync = useValue(syncing);
   useEffect(watchPhone, []);
   const [page, setPage] = useState<Page | null>(null);
   const people = useValue(artists);
@@ -148,6 +149,7 @@ export function App() {
       {lyricsFor && <LyricsSearch key={lyricsFor} id={lyricsFor} onClose={() => lyricsSearch.set(null)} />}
       {renaming && <EditName key={renaming.id} song={renaming} onClose={() => naming.set(null)} />}
       {connecting && <Pair onClose={() => pairing.set(false)} />}
+      {sync && <SyncDialog step={sync} />}
       {question && <Prompt ask={question} onClose={() => ask.set(null)} />}
     </div>
   );

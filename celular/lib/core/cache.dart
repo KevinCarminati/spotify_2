@@ -231,6 +231,15 @@ class Cache extends ChangeNotifier {
     }
   }
 
+  /// A cópia da letra do PC, mesmo que o celular tenha outra no lugar dela.
+  Lyrics? pcLyrics(String id) {
+    try {
+      return Lyrics.fromJson(jsonDecode(lyricsFile(id).readAsStringSync()) as Map<String, dynamic>);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Letra vinda do PC, no formato dele.
   Future<void> saveLyrics(String id, Object? json) async {
     await _save(lyricsFile(id), (f) => f.writeAsString(jsonEncode(json), flush: true));

@@ -92,9 +92,6 @@ class _SyncJob {
     await _copy();
     await _texts();
     _check();
-    await pc.send('POST', 'done', {'rev': remote.rev});
-    repo.syncedAt = nowSec();
-    await repo._saveSnapshot();
     final lists = repo.playlists.where((p) => before[p.id] != '${p.name}|${p.tracks.join(',')}').length +
         before.keys.where((id) => repo.playlist(id) == null).length;
     String n(int v, String one, String many) => '$v ${v == 1 ? one : many}';
@@ -109,6 +106,9 @@ class _SyncJob {
       ...problems,
     ];
     if (state.summary.isEmpty) state.summary = ['Já estava tudo em dia.'];
+    await pc.send('POST', 'done', {'rev': remote.rev, 'summary': state.summary});
+    repo.syncedAt = nowSec();
+    await repo._saveSnapshot();
   }
 
   // ------------------------------------------------- pergunta antes de apagar
@@ -137,7 +137,18 @@ class _SyncJob {
       ..deletions = list
       .._answer = Completer()
       ..show(SyncPhase.asking);
-    final keep = await state._answer!.future;
+    // o PC fecha a porta se o celular ficar calado; pensar na resposta pode demorar
+    void still() => unawaited(pc.send('POST', 'progress', {'step': 'ask', 'done': 0, 'total': 0}).then((_) {}, onError: (Object e) {
+          if (e is LinkError && e.status == 410) state.answer(null); // cancelada no PC
+        }));
+    still();
+    final clock = Timer.periodic(const Duration(seconds: 10), (_) => still());
+    final Set<Deletion>? keep;
+    try {
+      keep = await state._answer!.future;
+    } finally {
+      clock.cancel();
+    }
     if (keep == null) throw _Cancelled();
     _check();
     for (final d in list) {
@@ -244,13 +255,19 @@ class _SyncJob {
           });
       if (!ok) continue;
       if (saved) lyrics++;
-      saved ? await cache.adoptPhoneLyrics(id) : await cache.dropPhoneLyrics(id); // já tinha uma: vale a do PC
+      if (saved) {
+        await cache.adoptPhoneLyrics(id);
+      } else {
+        await cache.dropPhoneLyrics(id); // já tinha uma: vale a do PC
+        local.shift.remove(id); // o ajuste era da outra
+      }
       for (final s in [local.pendingLyrics, local.phoneLyrics, local.replaced]) {
         s.remove(id);
       }
       local.stamps.remove(id);
       await local.save();
     }
+    await _pushShifts(r);
     // mudanças que citam músicas ainda não enviadas esperam (o PC as ignoraria)
     final waiting = {for (final t in repo.toUpload) t.id};
     final batch = [...local.changes];
@@ -261,6 +278,41 @@ class _SyncJob {
     repo._pcPlaylists = applyChanges(repo._pcPlaylists, batch);
     await local.save();
     await repo._saveSnapshot();
+  }
+
+  /// O ajuste de tempo feito aqui passa para a letra do PC. Se a letra ou o ajuste mudaram lá,
+  /// vale o do PC: o daqui era para outra versão.
+  Future<void> _pushShifts(_Remote r) async {
+    for (final e in [...local.shift.entries]) {
+      final id = e.key;
+      final onPc = r.tracks.containsKey(id) || local.uploaded.contains(id);
+      final here = cache.pcLyrics(id); // a letra em que o ajuste foi feito
+      if (!onPc || here == null || local.phoneLyrics.contains(id)) continue;
+      Map<String, dynamic>? now;
+      if (!await _try(() async => now = await pc.send('GET', 'tracks/$id/lyrics') as Map<String, dynamic>)) continue;
+      final there = now;
+      if (there != null) {
+        final l = Lyrics.fromJson(there);
+        bool near(double a, double b) => (a - b).abs() < 0.02;
+        final same = l.synced && here.synced && near(l.offset, here.offset) && l.lines.length == here.lines.length &&
+            [for (final (i, x) in l.lines.indexed) near(x.t, here.lines[i].t)].every((ok) => ok);
+        if (same) {
+          final to = ((here.offset + e.value) * 1000).round() / 1000;
+          var saved = false;
+          await _try(() async {
+            await pc.send('PUT', 'tracks/$id/offset', {'seconds': to});
+            saved = true;
+          });
+          if (!saved) continue;
+          there['offset'] = to;
+        }
+        await cache.saveLyrics(id, there);
+      }
+      // o que foi mexido durante o pedido fica para a próxima
+      final left = (((local.shift[id] ?? 0) - e.value) * 10).round() / 10;
+      left == 0 ? local.shift.remove(id) : local.shift[id] = left;
+      await local.save();
+    }
   }
 
   /// Faz um pedido que pode ser recusado sem estragar o resto. Devolve false se foi recusado de um

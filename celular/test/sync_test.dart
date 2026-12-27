@@ -74,6 +74,13 @@ class Desk {
   Future<List<String>> lists() async => [for (final p in (await call('load') as Map)['playlists'] as List) p['name'] as String];
   Future<String> listId(String name) async => ((await call('load') as Map)['playlists'] as List).firstWhere((p) => p['name'] == name)['id'] as String;
   Future<PairCode> qr() async => PairCode.parse((await call('link_pair') as Map)['text'] as String)!;
+  /// O clique em Sincronizar no PC (sem celular pareado, ele mostra o QR code).
+  Future<void> click() async {
+    try {
+      await call('link_start');
+    } on StateError catch (_) {}
+  }
+
   Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 2600)); // o PC relê a cada 2 s
 
   Future<void> close() async {
@@ -154,6 +161,7 @@ void main() {
       }
 
       r.syncing.addListener(listen);
+      await pc.click();
       await r.sync();
       r.syncing.removeListener(listen);
       return asked..sort();
@@ -171,6 +179,7 @@ void main() {
       final prep = await Process.run('../.venv/Scripts/python.exe', ['_testes/sincronizar_prep.py'], workingDirectory: '..');
       expect(prep.exitCode, 0, reason: prep.stderr.toString());
       durationOf = (_) async => 10.0;
+      Repo.patience = Duration.zero;
       pc = await Desk.open();
     });
     tearDownAll(() async {
@@ -214,6 +223,34 @@ void main() {
       expect(r.syncing.summary, ['Já estava tudo em dia.']);
     });
 
+    test('precisa do clique nos dois, em qualquer ordem', () async {
+      Future<Map> info() async => await pc.call('link_info') as Map;
+      final port = r.link!.port;
+      Future<bool> open() => Socket.connect('127.0.0.1', port).then((s) => (s..destroy()) == s, onError: (_) => false);
+      await Future<void>.delayed(const Duration(milliseconds: 6500));
+      expect(await open(), isFalse, reason: 'a porta fecha depois de terminar');
+      await r.sync();
+      expect((r.syncing.phase, r.syncing.error!.contains('também no PC')), (SyncPhase.failed, true), reason: r.syncing.error);
+      // celular primeiro
+      Repo.patience = const Duration(seconds: 30);
+      final run = r.sync();
+      await Future<void>.delayed(const Duration(seconds: 3));
+      expect(r.syncing.phase, SyncPhase.finding);
+      await pc.click();
+      await run;
+      Repo.patience = Duration.zero;
+      expect((r.syncing.phase, r.syncing.error), (SyncPhase.done, null));
+      expect((await info())['summary'], ['Já estava tudo em dia.']);
+      // a porta ainda está aberta, mas um clique vale por uma sincronização só
+      await r.sync();
+      expect((r.syncing.phase, r.syncing.error!.contains('também no PC')), (SyncPhase.failed, true), reason: r.syncing.error);
+      // clicar e desistir no PC
+      await pc.click();
+      expect((await info())['waiting'], true);
+      await pc.call('link_cancel');
+      expect((await info())['waiting'], false);
+    });
+
     test('mudanças dos dois lados se juntam', () async {
       String id(String t) => r.tracks.values.firstWhere((x) => x.title == t).id;
       final list = r.playlists.firstWhere((p) => p.label == 'Do PC').id;
@@ -236,6 +273,43 @@ void main() {
       expect(r.cache.lyricsNow(r.tracks[id('Um certo')]!)!.lines.first.text, 'Mudada no PC');
     });
 
+    test('o ajuste de tempo da letra vai para o PC', () async {
+      final id = r.tracks.values.firstWhere((x) => x.title == 'Um certo').id;
+      final lrc = File('$profile/musicas/0001 - A - Um certo.lrc');
+      double offset() => r.cache.lyricsNow(r.tracks[id]!)!.offset;
+      lrc.writeAsStringSync('[ar:A]\n\n[00:03.00]Frase');
+      await sync();
+      await r.setLyricsShift(id, 0.5);
+      expect(r.pending, 1);
+      await sync();
+      expect(lrc.readAsStringSync(), '[ar:A]\n[offset:+500]\n\n[00:03.00]Frase');
+      expect((offset(), r.lyricsShift(id), r.pending), (0.5, 0.0, 0), reason: 'não conta duas vezes');
+      expect(r.syncing.summary, ['1 letra atualizada']);
+      await sync();
+      expect(r.syncing.summary, ['Já estava tudo em dia.']);
+      await r.setLyricsShift(id, -1);
+      await sync();
+      expect((offset(), r.lyricsShift(id)), (-0.5, 0.0), reason: 'soma ao que já estava gravado');
+      // a resposta se perdeu depois de o PC gravar: não aplica de novo
+      final before = lrc.readAsStringSync();
+      await r.setLyricsShift(id, 0.5);
+      lrc.writeAsStringSync(before.replaceFirst('[offset:-500]\n', ''));
+      await sync();
+      expect((lrc.readAsStringSync().contains('offset'), offset(), r.lyricsShift(id)), (false, 0.0, 0.0));
+      // os tempos mudaram no PC: vale o do PC
+      await r.setLyricsShift(id, 2);
+      lrc.writeAsStringSync('[00:07.00]Outros tempos');
+      await sync();
+      expect((lrc.readAsStringSync(), offset(), r.lyricsShift(id)), ('[00:07.00]Outros tempos', 0.0, 0.0));
+      // letra trocada e ajustada no celular: vão juntas
+      await r.saveFoundLyrics(r.tracks[id]!, '[00:02.00]Trocada de novo');
+      await r.setLyricsShift(id, 0.5);
+      expect(r.pending, 1);
+      await sync();
+      expect(lrc.readAsStringSync(), '[offset:+500]\n[00:02.00]Trocada de novo');
+      expect((offset(), r.lyricsShift(id), r.pending), (0.5, 0.0, 0));
+    });
+
     test('pergunta antes de apagar, e o que for mantido volta', () async {
       String id(String t) => r.tracks.values.firstWhere((x) => x.title == t).id;
       final (tres, quatro, cinco, seis) = (id('Tres'), id('Quatro'), id('Cinco'), id('Seis'));
@@ -250,6 +324,7 @@ void main() {
       // desistir da pergunta não apaga nada
       void quit() => r.syncing.phase == SyncPhase.asking ? r.syncing.answer(null) : null;
       r.syncing.addListener(quit);
+      await pc.click();
       await r.sync();
       r.syncing.removeListener(quit);
       expect((r.syncing.phase, r.tracks[tres] != null, file('0004 - B - Quatro.mp3')), (SyncPhase.idle, true, true));
@@ -286,6 +361,7 @@ void main() {
       }
 
       r.syncing.addListener(stop);
+      await pc.click();
       await r.sync();
       r.syncing.removeListener(stop);
       expect((r.syncing.phase, r.syncing.error == null || seen > 0), (SyncPhase.idle, true));

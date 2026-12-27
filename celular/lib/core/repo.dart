@@ -314,7 +314,25 @@ class Repo extends ChangeNotifier {
   final SyncState syncing = SyncState();
   PcClient? _client;
 
-  /// Sincroniza com o PC, nos dois sentidos. Só roda quando o usuário pede. [playing]: música
+  /// Quanto esperar pelo clique no PC.
+  static Duration patience = const Duration(minutes: 2);
+
+  /// Procura o PC até ele aceitar: o usuário pode tocar aqui antes de clicar lá.
+  Future<PcClient> _findPc() async {
+    final sw = Stopwatch()..start();
+    while (true) {
+      try {
+        return await PcClient.find(link!);
+      } on LinkError {
+        if (_stop) throw _Cancelled();
+        if (sw.elapsed >= patience) rethrow;
+      }
+      await Future<void>.delayed(const Duration(seconds: 1));
+      if (_stop) throw _Cancelled();
+    }
+  }
+
+  /// Sincroniza com o PC, nos dois sentidos. Só roda quando o usuário pede, nos dois aparelhos. [playing]: música
   /// tocando agora (não é apagada do celular no meio).
   Future<void> sync({String? playing}) async {
     if (syncing.busy || link == null) return;
@@ -331,7 +349,7 @@ class Repo extends ChangeNotifier {
     PcClient? c;
     try {
       _stop = false;
-      c = _client = await PcClient.find(link!);
+      c = _client = await _findPc();
       if (_stop) throw _Cancelled();
       if (link!.hosts.first != c.host) {
         link = link!.at(c.host);
@@ -379,7 +397,8 @@ class Repo extends ChangeNotifier {
 
   /// O que falta enviar ao PC.
   int get pending =>
-      toUpload.length + local.changes.length + local.pendingLyrics.length + local.pendingErase.length + local.names.length;
+      toUpload.length + local.changes.length + local.pendingLyrics.length + local.pendingErase.length + local.names.length +
+      local.shift.keys.where((id) => _pcTracks.containsKey(id) && !local.pendingLyrics.contains(id)).length;
 
   Future<void> _adoptLibrary(_Remote r) async {
     _pcTracks = r.tracks;
@@ -847,7 +866,7 @@ class Repo extends ChangeNotifier {
     await _saved();
   }
 
-  /// Segundos que a letra foi adiantada neste celular.
+  /// Segundos que a letra foi adiantada neste celular, além do que já está gravado nela.
   double lyricsShift(String id) => local.shift[id] ?? 0;
 
   Future<void> setLyricsShift(String id, double seconds) async {

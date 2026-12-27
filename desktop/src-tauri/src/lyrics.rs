@@ -158,6 +158,21 @@ pub fn save(audio: &Path, text: &str) -> Result<(), String> {
     write_atomic(&lyrics_path(audio), &text)
 }
 
+/// Adianta (positivo) ou atrasa a letra inteira: só troca o `[offset:]`, o resto fica igual.
+pub fn set_offset(audio: &Path, seconds: f64) -> Result<(), String> {
+    let text = read_text(&lyrics_path(audio))?;
+    if !parse(&text).is_some_and(|l| l.synced) {
+        return Err("esta letra não tem tempos".into());
+    }
+    let mut lines: Vec<&str> = text.split('\n').filter(|l| tag(l).is_none_or(|(k, _)| k != "offset")).collect();
+    let ms = (seconds * 1000.0).round() as i64;
+    let mark = format!("[offset:{ms:+}]");
+    if ms != 0 {
+        lines.insert(lines.iter().take_while(|l| tag(l).is_some()).count(), &mark);
+    }
+    save(audio, &lines.join("\n"))
+}
+
 pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     let tmp = path.with_file_name(format!(".tmp_{:016x}", rand::random::<u64>()));
     std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| {
@@ -347,5 +362,27 @@ mod tests {
         assert!(!lyrics_path(&a).exists());
         save(&a, "[00:01.00]Oi\u{7}\r\n[00:02]Tchau").unwrap();
         assert_eq!(std::fs::read(lyrics_path(&a)).unwrap(), b"[00:01.00]Oi\n[00:02]Tchau");
+    }
+
+    #[test]
+    fn ajuste_de_tempo_so_troca_o_offset() {
+        let d = dir("tempo");
+        let a = d.join("m.mp3");
+        let now = || std::fs::read_to_string(lyrics_path(&a)).unwrap();
+        save(&a, "[ar:X]\n[re:Spotify 2 - editor]\n\n[00:01.00]Oi\n").unwrap();
+        set_offset(&a, 0.5).unwrap();
+        assert_eq!(now(), "[ar:X]\n[re:Spotify 2 - editor]\n[offset:+500]\n\n[00:01.00]Oi\n");
+        assert!(hand_edited(&a));
+        set_offset(&a, -1.2).unwrap();
+        assert_eq!(load(&a).unwrap().unwrap().offset, -1.2);
+        assert_eq!(now().matches("offset").count(), 1);
+        set_offset(&a, 0.0).unwrap();
+        assert_eq!(now(), "[ar:X]\n[re:Spotify 2 - editor]\n\n[00:01.00]Oi\n");
+        save(&a, "[00:01.00]Sem cabeçalho").unwrap();
+        set_offset(&a, 0.3).unwrap();
+        assert_eq!(now(), "[offset:+300]\n[00:01.00]Sem cabeçalho");
+        save(&a, "Sem tempos").unwrap();
+        assert!(set_offset(&a, 0.5).is_err());
+        assert_eq!(now(), "Sem tempos");
     }
 }

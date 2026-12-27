@@ -22,6 +22,9 @@ const MAX_JSON: usize = 8 * 1024 * 1024;
 const MAX_FILE: u64 = 1024 * 1024 * 1024;
 /// espaço que precisa sobrar no disco
 const MIN_FREE: u64 = 1024 * 1024 * 1024;
+const CLICK: &str = "clique em Sincronizar também no PC";
+/// maior ajuste de tempo de uma letra, em segundos
+const MAX_OFFSET: f64 = 600.0;
 const STALLED: Duration = Duration::from_secs(30);
 
 /// O app, visto daqui.
@@ -93,6 +96,9 @@ pub async fn handle(link: &Link, host: Arc<dyn Host>, req: Request<Incoming>) ->
     if link.is_cancelled() && parts != ["v1", "begin"] {
         return fail(StatusCode::GONE, "a sincronização foi cancelada no PC");
     }
+    if !link.is_running() && parts != ["v1", "begin"] {
+        return fail(StatusCode::CONFLICT, CLICK);
+    }
     route(link, host, &parts, req).await.unwrap_or_else(|(code, why)| fail(code, &why))
 }
 
@@ -100,12 +106,14 @@ async fn route(link: &Link, host: Arc<dyn Host>, parts: &[&str], req: Request<In
     let h = &*host;
     match (req.method().clone(), parts) {
         (Method::POST, ["v1", "begin"]) => {
-            link.begin();
+            if !link.begin() {
+                return Err(busy(CLICK.into()));
+            }
             ok(json!({ "api": 1 }))
         }
         (Method::POST, ["v1", "progress"]) => {
             let p: Progress = read(req).await?;
-            if !matches!(p.step.as_str(), "receive" | "send" | "lists") {
+            if !matches!(p.step.as_str(), "receive" | "send" | "lists" | "ask") {
                 return Err(bad("andamento inválido"));
             }
             link.progress(p);
@@ -116,10 +124,13 @@ async fn route(link: &Link, host: Arc<dyn Host>, parts: &[&str], req: Request<In
             struct Done {
                 /// revisão da última leitura: o que mudou no PC depois dela fica para a próxima
                 rev: i64,
+                /// o que mudou, em frases, para o PC mostrar também
+                #[serde(default)]
+                summary: Vec<String>,
             }
             let d: Done = read(req).await?;
             let now = with(h, |db| Ok(db.revision()))?;
-            link.finish(d.rev.clamp(0, now)).map_err(busy)?;
+            link.finish(d.rev.clamp(0, now), d.summary).map_err(busy)?;
             ok(json!({}))
         }
         (Method::GET, ["v1", "library"]) => library(h),
@@ -194,6 +205,24 @@ async fn route(link: &Link, host: Arc<dyn Host>, parts: &[&str], req: Request<In
                 organize::recycle(&[old]).map_err(busy)?; // a antiga dá para recuperar
             }
             lyrics::save(&t.path, &ask.lrc).map_err(|e| bad(&e))?;
+            h.changed(vec![]);
+            ok(json!({ "saved": true }))
+        }
+        (Method::PUT, ["v1", "tracks", id, "offset"]) => {
+            #[derive(Deserialize)]
+            struct Ask {
+                /// o ajuste final, não a diferença: mandar duas vezes dá no mesmo
+                seconds: f64,
+            }
+            let t = song(h, id)?;
+            let ask: Ask = read(req).await?;
+            if !(ask.seconds.abs() <= MAX_OFFSET) {
+                return Err(bad("ajuste de tempo inválido"));
+            }
+            if !lyrics::lyrics_path(&t.path).is_file() {
+                return Err((StatusCode::NOT_FOUND, "esta música não tem letra".into()));
+            }
+            lyrics::set_offset(&t.path, ask.seconds).map_err(busy)?;
             h.changed(vec![]);
             ok(json!({ "saved": true }))
         }

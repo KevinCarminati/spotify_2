@@ -19,7 +19,8 @@ class LinkError implements Exception {
   String toString() => message;
 }
 
-const _notFound = 'PC não encontrado. Abra o app no PC e confira se os dois estão no mesmo Wi-Fi.';
+const _notFound = 'PC não encontrado. Confira se o QR code ainda está na tela do PC e se os dois estão no mesmo Wi-Fi.';
+const _notWaiting = 'PC não encontrado. Clique em Sincronizar também no PC e confira se os dois estão no mesmo Wi-Fi.';
 
 /// O PC pareado e a identidade que ele deu a este celular (guardada no cofre do Android).
 class PcLink {
@@ -159,11 +160,11 @@ class PcClient {
     return found.toList();
   }
 
-  /// Acha o PC pareado e abre a conexão.
+  /// Acha o PC pareado e abre a conexão. Ele só responde depois do clique em Sincronizar lá.
   static Future<PcClient> find(PcLink link) async {
     var host = await _reach(link.hosts, link.port, link.print, link);
     host ??= await _reach(await ask(link.port, link.print), link.port, link.print, link);
-    if (host == null) throw const LinkError(_notFound);
+    if (host == null) throw const LinkError(_notWaiting);
     return _open(host, link.port, link.print, link);
   }
 

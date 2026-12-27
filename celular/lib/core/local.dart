@@ -84,7 +84,8 @@ List<Playlist> applyChanges(List<Playlist> base, Iterable<Change> changes) {
 /// - [names]: artista e título corrigidos no celular, ainda não enviados;
 /// - [stamps]: versão da letra do PC guardada aqui, para buscar de novo só quando mudar;
 /// - [order]: ordem das playlists feita no celular. Vale só aqui, nunca vai para o PC;
-/// - [shift]: segundos que a letra foi adiantada (positivo) ou atrasada no celular.
+/// - [shift]: segundos que a letra foi adiantada (positivo) ou atrasada no celular, ainda não
+///   gravados na letra do PC.
 class LocalData {
   final File file;
   Map<String, Track> tracks = {};

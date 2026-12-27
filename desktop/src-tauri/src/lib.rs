@@ -922,6 +922,12 @@ fn link_forget(core: tauri::State<Core>) -> Res<()> {
     link(&core)?.forget()
 }
 
+/// Clique em Sincronizar no PC: espera o toque no celular.
+#[tauri::command(async)]
+fn link_start(core: tauri::State<Core>) -> Res<()> {
+    link(&core)?.start()
+}
+
 #[tauri::command(async)]
 fn link_cancel(core: tauri::State<Core>) -> Res<()> {
     link(&core).map(|l| l.cancel())
@@ -1285,7 +1291,7 @@ pub fn run() {
             lyrics_of, lyrics_search, lyrics_use, lyrics_write, lyrics_pick, fullscreen,
             editor_open, editor_text, editor_paste, editor_save, editor_export, editor_dirty, quit,
             settings, folder_add, folder_remove, folder_sub, open_backups,
-            link_info, link_pair, link_pair_stop, link_forget, link_cancel, link_folder,
+            link_info, link_pair, link_pair_stop, link_forget, link_start, link_cancel, link_folder,
             organize, set_distinct, keep_only, erase, name_check, rename_songs
         ])
         .setup(setup)

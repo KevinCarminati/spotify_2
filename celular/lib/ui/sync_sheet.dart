@@ -136,6 +136,7 @@ class _SyncPanelState extends State<SyncPanel> {
             SyncPhase.finding || SyncPhase.running => [
                 const SheetTitle('Sincronizando'),
                 _note(s.text),
+                if (s.phase == SyncPhase.finding) _note('No PC, clique em Sincronizar também.', color: C.fg),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
                   child: LinearProgressIndicator(

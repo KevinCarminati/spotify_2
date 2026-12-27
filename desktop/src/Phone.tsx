@@ -2,9 +2,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { RefreshCw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { ask, attempt, library, linkInfo, menu, notify, pairing, useValue, type LinkInfo } from "./store";
+import { ask, attempt, library, linkInfo, menu, notify, pairing, syncing, useValue, type LinkInfo } from "./store";
 
-const refresh = () => invoke<LinkInfo>("link_info").then((i) => linkInfo.set(i), () => linkInfo.set(null));
+const refresh = () => invoke<LinkInfo>("link_info").then((i) => {
+  const before = linkInfo.get();
+  linkInfo.set(i);
+  if (i.last !== before?.last && i.summary.length) syncing.set("done");
+  else if (syncing.get() === "wait" && before?.waiting && !i.waiting) syncing.set(i.progress ? null : "late");
+}, () => linkInfo.set(null));
+
+const start = () => void attempt(invoke("link_start").then(() => syncing.set("wait")));
 
 /** Mantém a situação do celular em dia. Devolve como parar. */
 export function watchPhone() {
@@ -32,8 +39,10 @@ export function ago(sec: number) {
 
 function note(i: LinkInfo) {
   if (!i.phone) return "Nenhum celular ainda";
+  if (i.waiting) return "Toque em Sincronizar no celular";
   if (i.progress) {
     const { step, done, total } = i.progress;
+    if (step === "ask") return "Responda no celular";
     if (step === "lists" || !total) return "Playlists, favoritas e letras";
     return `${step === "receive" ? "Recebendo" : "Copiando"} ${Math.min(done + 1, total)} de ${total}`;
   }
@@ -48,17 +57,47 @@ export function SyncButton({ small }: { small: boolean }) {
   const p = info.progress;
   const click = () => {
     if (p) void attempt(invoke("link_cancel")).then(() => notify("Sincronização cancelada. A próxima continua de onde parou."));
+    else if (info.waiting) void attempt(invoke("link_cancel"));
     else if (!info.phone) pairing.set(true);
-    else notify("No celular, abra o app no mesmo Wi-Fi e toque em Sincronizar.");
+    else start();
   };
-  const label = p ? "Cancelar" : "Sincronizar";
+  const busy = p || info.waiting;
+  const label = busy ? "Cancelar" : "Sincronizar";
   return (
     <button className="gear sync" title={small ? `${label} · ${note(info)}` : undefined} onClick={click}>
-      {p ? <X size={20} /> : <RefreshCw size={20} />}
+      {busy ? <X size={20} /> : <RefreshCw size={20} />}
       <span className="names"><strong>{label}</strong><span>{note(info)}</span>
         {p && <i className="sync-bar"><i style={{ width: `${p.total ? (100 * p.done) / p.total : 0}%` }} /></i>}
       </span>
     </button>
+  );
+}
+
+/** Depois do clique no PC: esperar o toque no celular e, no fim, o resumo. */
+export function SyncDialog({ step }: { step: "wait" | "late" | "done" }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const info = useValue(linkInfo);
+  useEffect(() => ref.current!.showModal(), []);
+  const close = () => {
+    syncing.set(null);
+    if (step === "wait") void attempt(invoke("link_cancel"));
+  };
+  const title = { wait: "Agora toque em Sincronizar no celular", late: "O celular não apareceu", done: "Sincronização terminada" }[step];
+  return (
+    <dialog ref={ref} className="pair" aria-label={title} onCancel={(e) => (e.preventDefault(), close())} onKeyDown={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.target === ref.current && step !== "wait" && close()}>
+      <div>
+        <h2>{title}</h2>
+        <p className="ask-text" aria-live="polite">{step === "done" ? info?.summary.join("\n")
+          : step === "wait" ? "Abra o app nele, no mesmo Wi-Fi. O PC espera por 2 minutos."
+            : "Clique em Tentar de novo e, no celular, toque em Sincronizar. Os dois precisam estar no mesmo Wi-Fi."}</p>
+        <p className="error" aria-live="polite">{step === "wait" && info?.error && `${info.error[0].toUpperCase()}${info.error.slice(1)}.`}</p>
+        <div className="actions">
+          <button className={step === "done" ? "solid" : "text"} onClick={close}>{step === "wait" ? "Cancelar" : "Fechar"}</button>
+          {step === "late" && <button className="solid" onClick={start}>Tentar de novo</button>}
+        </div>
+      </div>
+    </dialog>
   );
 }
 
