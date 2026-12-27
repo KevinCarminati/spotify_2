@@ -1,0 +1,44 @@
+[package]
+name = "app-desktop"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "app_desktop"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+# ponte de inspeção do WebView2, só para os testes automáticos
+inspecao = []
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+lofty = "0.26.0"
+rand = "0.10.5"
+regex = "1.13.2"
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "mp3", "flac", "vorbis", "wav"] }
+rusqlite = { version = "0.44.0", features = ["bundled", "backup"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha1 = "0.11.0"
+souvlaki = "0.9.3"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+unicode-normalization = "0.1.26"
+ureq = { version = "3", default-features = false, features = ["native-tls", "json"] }
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls", "Win32_System_Com", "Win32_Globalization"] }
+
+[profile.release]
+codegen-units = 16
+lto = "thin"
+opt-level = 3
+panic = "abort"
+strip = true
+
+[profile.dev]
+debug = "line-tables-only"

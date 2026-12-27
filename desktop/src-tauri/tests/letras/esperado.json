@@ -1,0 +1,242 @@
+{
+ "antiga": {
+  "edited": false,
+  "stale": false,
+  "lyrics": {
+   "synced": true,
+   "offset": 0.0,
+   "lines": [
+    [
+     1000,
+     "Coração “aspas” – ção",
+     ""
+    ]
+   ]
+  }
+ },
+ "editada": {
+  "edited": true,
+  "stale": false,
+  "lyrics": {
+   "synced": true,
+   "offset": -0.1,
+   "lines": [
+    [
+     1000,
+     "À mão",
+     ""
+    ],
+    [
+     2000,
+     "♪",
+     ""
+    ],
+    [
+     3000,
+     "Fim",
+     ""
+    ]
+   ]
+  }
+ },
+ "repetida": {
+  "edited": false,
+  "stale": false,
+  "lyrics": {
+   "synced": true,
+   "offset": 0.0,
+   "lines": [
+    [
+     2000,
+     "Refrão",
+     ""
+    ],
+    [
+     5000,
+     "Palavra",
+     ""
+    ],
+    [
+     5000,
+     "Mesmo tempo",
+     ""
+    ],
+    [
+     10000,
+     "Refrão",
+     ""
+    ]
+   ]
+  }
+ },
+ "simples": {
+  "edited": false,
+  "stale": false,
+  "lyrics": {
+   "synced": true,
+   "offset": 0.25,
+   "lines": [
+    [
+     1500,
+     "Um",
+     ""
+    ],
+    [
+     3200,
+     "Dois",
+     ""
+    ],
+    [
+     5000,
+     "",
+     ""
+    ],
+    [
+     62345,
+     "Três",
+     ""
+    ]
+   ]
+  }
+ },
+ "texto": {
+  "edited": false,
+  "stale": false,
+  "lyrics": {
+   "synced": false,
+   "offset": 0.0,
+   "lines": [
+    [
+     null,
+     "Primeira",
+     ""
+    ],
+    [
+     null,
+     "",
+     ""
+    ],
+    [
+     null,
+     "[Ponte]",
+     ""
+    ],
+    [
+     null,
+     "Segunda",
+     ""
+    ]
+   ]
+  }
+ },
+ "trad": {
+  "edited": false,
+  "stale": false,
+  "lyrics": {
+   "synced": true,
+   "offset": 0.0,
+   "lines": [
+    [
+     1000,
+     "A",
+     "T0"
+    ],
+    [
+     2000,
+     "♪",
+     ""
+    ],
+    [
+     3000,
+     "B",
+     "T2"
+    ]
+   ]
+  }
+ },
+ "tradoutra": {
+  "edited": false,
+  "stale": true,
+  "lyrics": {
+   "synced": false,
+   "offset": 0.0,
+   "lines": [
+    [
+     null,
+     "X",
+     ""
+    ],
+    [
+     null,
+     "Y",
+     ""
+    ]
+   ]
+  }
+ },
+ "tradtexto": {
+  "edited": false,
+  "stale": false,
+  "lyrics": {
+   "synced": false,
+   "offset": 0.0,
+   "lines": [
+    [
+     null,
+     "A",
+     "T0"
+    ],
+    [
+     null,
+     "B",
+     ""
+    ],
+    [
+     null,
+     "",
+     ""
+    ],
+    [
+     null,
+     "C",
+     "T2"
+    ],
+    [
+     null,
+     "D",
+     "T3"
+    ]
+   ]
+  }
+ },
+ "tradvelha": {
+  "edited": false,
+  "stale": true,
+  "lyrics": {
+   "synced": true,
+   "offset": 0.0,
+   "lines": [
+    [
+     1000,
+     "A mudou",
+     "T0"
+    ],
+    [
+     3000,
+     "C",
+     "T2"
+    ],
+    [
+     4000,
+     "Nova",
+     ""
+    ]
+   ]
+  }
+ },
+ "vazia": {
+  "edited": false,
+  "stale": false,
+  "lyrics": null
+ }
+}

@@ -1,0 +1,63 @@
+import { FilePlus2, Heart, Library, PanelLeft, Pencil, Play, Plus, Settings, Trash2 } from "lucide-react";
+import type { MouseEvent, ReactNode } from "react";
+import { Art } from "./Art";
+import type { Item } from "./Menu";
+import {
+  addFiles, askNewList, askRename, deleteList, drag, FAVORITES, library, menu, plural, send, state, useValue, type Playlist,
+} from "./store";
+
+type Props = { view: string; onView: (id: string) => void; small: boolean; onSmall: () => void; settings: boolean; onSettings: () => void };
+
+/** O que dá para fazer com uma playlist (botão direito e o "⋯" do cabeçalho). */
+export function listActions(p: Playlist): Item[] {
+  const all = library.get().tracks;
+  const ids = p.tracks.filter((id) => all.get(id)?.missing === false);
+  const items: Item[] = [
+    { label: "Tocar", icon: Play, off: !ids.length, run: () => send({ cmd: "play", ids, start: 0, view: p.id }) },
+    { label: "Adicionar arquivos…", icon: FilePlus2, run: () => void addFiles(p.id) },
+  ];
+  if (!p.favorites)
+    items.push("---", { label: "Renomear…", icon: Pencil, run: () => askRename(p.id) },
+      { label: "Excluir playlist", icon: Trash2, danger: true, run: () => void deleteList(p.id) });
+  return items;
+}
+
+export function Sidebar({ view, onView, small, onSmall, settings, onSettings }: Props) {
+  const { order, playlists, tracks } = useValue(library);
+  const s = useValue(state);
+  const over = useValue(drag)?.over;
+  const row = (id: string, name: string, count: number, art: ReactNode, p?: Playlist) => (
+    <li key={id}>
+      <button className="list" aria-current={view === id && !settings ? "page" : undefined} title={small ? name : undefined}
+        data-list={id === "biblioteca" ? undefined : id} data-over={over === id ? "" : undefined}
+        data-playing={s.playing && s.view === id ? "" : undefined} onClick={() => onView(id)}
+        onContextMenu={(e: MouseEvent) => p && menu.set({ x: e.clientX, y: e.clientY, items: listActions(p) })}>
+        <span className="thumb">{art}</span>
+        <span className="names"><strong>{name}</strong><span>{plural(count)}</span></span>
+      </button>
+    </li>
+  );
+  const heart = <span className="tile red"><Heart size={20} fill="currentColor" /></span>;
+  return (
+    <nav className="panel sidebar" aria-label="Sua biblioteca">
+      <header>
+        <button className="icon" title={small ? "Expandir a biblioteca" : "Recolher a biblioteca"} onClick={onSmall}>
+          <PanelLeft size={20} />
+        </button>
+        <h2>Sua biblioteca</h2>
+        <button className="icon add" title="Nova playlist" onClick={() => askNewList([], onView)}><Plus size={20} /></button>
+      </header>
+      <ul>
+        {row("biblioteca", "Todas as músicas", order.length, <span className="tile amber"><Library size={20} /></span>)}
+        {!playlists.some((p) => p.favorites) && row(FAVORITES, "Favoritas", 0, heart)}
+        {playlists.map((p) =>
+          row(p.id, p.favorites ? "Favoritas" : p.name, p.tracks.length,
+            p.favorites ? heart
+              : <Art track={p.tracks.map((id) => tracks.get(id)).find((t) => t?.cover) ?? tracks.get(p.tracks[0])} />, p))}
+      </ul>
+      <button className="gear" aria-current={settings ? "page" : undefined} title={small ? "Configurações" : undefined} onClick={onSettings}>
+        <Settings size={20} /><span>Configurações</span>
+      </button>
+    </nav>
+  );
+}

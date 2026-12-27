@@ -1,0 +1,1042 @@
+//! Núcleo do app do PC: liga a interface (Tauri) à biblioteca, às capas e ao motor de áudio.
+mod covers;
+mod db;
+mod editor;
+#[cfg(feature = "inspecao")]
+mod inspecao;
+mod library;
+mod lrclib;
+mod lyrics;
+mod player;
+mod queue;
+#[cfg(windows)]
+mod taskbar;
+mod track;
+
+use db::{Db, Edit, Res};
+use editor::{Doc, Translation};
+use library::{Folders, Library, Playlist};
+use player::{Cmd, Engine, Event, Saved, State};
+use serde::{Deserialize, Serialize};
+use souvlaki::{
+    MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
+    SeekDirection,
+};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+use tauri::http::{Response, StatusCode};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
+use track::Track;
+
+/// Nome provisório: ao decidir o definitivo, trocar aqui e em tauri.conf.json.
+pub const APP_NAME: &str = "Player";
+
+type Lib = Arc<RwLock<Library>>;
+
+struct Core {
+    /// ordem das travas: `db` antes de `lib`
+    db: Mutex<Option<Db>>,
+    /// por que não dá para gravar, se for o caso
+    read_only: Option<String>,
+    lib: Lib,
+    tx: Mutex<Sender<Cmd>>,
+    jobs: Mutex<Sender<Task>>,
+    prefs: RwLock<Prefs>,
+    unsaved: AtomicBool,
+    /// músicas já procuradas pela busca automática de letra, e no que deu
+    searched: Mutex<HashMap<String, String>>,
+    checked: Mutex<Instant>,
+    /// a biblioteca mudou com a interface suspensa
+    stale: AtomicBool,
+    dir: PathBuf,
+    /// interface suspensa (janela minimizada): não manda eventos
+    asleep: AtomicBool,
+    last: Mutex<Option<State>>,
+    #[cfg(windows)]
+    taskbar: Mutex<Option<usize>>,
+}
+
+impl Core {
+    fn folders(&self) -> Folders {
+        self.prefs.read().unwrap().folders()
+    }
+    fn send(&self, cmd: Cmd) {
+        let _ = self.tx.lock().unwrap().send(cmd);
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct Snapshot {
+    name: &'static str,
+    folder: String,
+    tracks: Vec<Track>,
+    order: Vec<String>,
+    playlists: Vec<Playlist>,
+}
+
+fn snapshot(core: &Core) -> Snapshot {
+    let lib = core.lib.read().unwrap();
+    Snapshot {
+        name: APP_NAME,
+        folder: lib.folder.clone(),
+        tracks: lib.tracks.values().cloned().collect(),
+        order: lib.order.clone(),
+        playlists: lib.playlists.clone(),
+    }
+}
+
+#[tauri::command]
+fn load(core: tauri::State<Core>) -> Snapshot {
+    core.send(Cmd::Sync);
+    snapshot(&core)
+}
+
+/// Motivo de o app não poder gravar, para avisar ao abrir.
+#[tauri::command]
+fn read_only(core: tauri::State<Core>) -> Option<String> {
+    core.read_only.clone()
+}
+
+#[tauri::command]
+fn player(core: tauri::State<Core>, cmd: Cmd) {
+    core.send(cmd);
+}
+
+/// Cor marcante da capa, para tingir a interface. Sem capa: nada (a interface tem a sua cor).
+#[tauri::command(async)]
+fn cover_color(core: tauri::State<Core>, id: String) -> Option<[u8; 3]> {
+    covers::color(&thumb_of(&core, &id, covers::SIZES[0])?)
+}
+
+fn thumb_of(core: &Core, id: &str, size: u32) -> Option<PathBuf> {
+    let path = core.lib.read().unwrap().tracks.get(id)?.path.clone();
+    covers::thumb(&core.dir.join("miniaturas"), id, &path, size)
+}
+
+/// Lê duração e presença de capa das músicas novas aos poucos, sem atrasar a abertura.
+fn scan_info(app: &AppHandle) {
+    let core = app.state::<Core>();
+    let paths: Vec<_> = {
+        let lib = core.lib.read().unwrap();
+        let inside: HashSet<_> = lib.order.iter().collect();
+        let others = lib.tracks.keys().filter(|id| !inside.contains(id));
+        let all = lib.order.iter().chain(others).map(|id| &lib.tracks[id]);
+        all.filter(|t| !t.missing && !t.scanned).map(|t| (t.id.clone(), t.path.clone())).collect()
+    };
+    let mut out = Vec::new();
+    let mut sent = Instant::now();
+    let last = paths.len().saturating_sub(1);
+    for (i, (id, path)) in paths.into_iter().enumerate() {
+        let info = covers::info(&path);
+        if let Some(t) = core.lib.write().unwrap().tracks.get_mut(&id).filter(|t| t.path == path) {
+            (t.duration, t.cover, t.scanned) = (info.duration, info.cover, true);
+        }
+        out.push((id, info.duration, info.cover));
+        // poucos avisos: cada um redesenha a lista
+        if i == last || sent.elapsed() > Duration::from_millis(400) {
+            if core.asleep.load(Ordering::Relaxed) {
+                core.stale.store(true, Ordering::Relaxed);
+            } else {
+                let _ = app.emit("info", &out);
+            }
+            out.clear();
+            sent = Instant::now();
+        }
+    }
+}
+
+// ---------------------------------------------------------------- mudanças nas listas
+#[derive(Serialize)]
+struct Edited {
+    list: String,
+    count: usize,
+}
+
+/// Roda `f` com o banco, se der para gravar nele.
+fn with_db<T>(core: &Core, f: impl FnOnce(&mut Db) -> Res<T>) -> Res<T> {
+    if let Some(why) = &core.read_only {
+        return Err(why.clone());
+    }
+    match core.db.lock().unwrap().as_mut() {
+        Some(db) => f(db),
+        None => Err("o banco das músicas ainda não existe; abra o app antigo uma vez para criá-lo".into()),
+    }
+}
+
+/// Manda as listas atuais do banco para a memória e a interface.
+fn refresh_lists(app: &AppHandle, core: &Core) -> Res<()> {
+    let lists = with_db(core, |db| db.playlists())?;
+    core.lib.write().unwrap().playlists = lists.clone();
+    let _ = app.emit("playlists", lists);
+    Ok(())
+}
+
+/// Lê tudo de novo (pasta e banco).
+fn reload(app: &AppHandle) -> Res<()> {
+    let core = app.state::<Core>();
+    let new = with_db(&core, |db| Library::read(db, &core.folders(), true, Some(&core.lib.read().unwrap())))?;
+    *core.lib.write().unwrap() = new;
+    if core.asleep.load(Ordering::Relaxed) {
+        core.stale.store(true, Ordering::Relaxed);
+    } else {
+        let _ = app.emit("library", snapshot(&core));
+    }
+    scan_info(app);
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn edit(app: AppHandle, core: tauri::State<Core>, edit: Edit) -> Res<Edited> {
+    let done = with_db(&core, |db| db.edit(edit))?;
+    refresh_lists(&app, &core)?;
+    Ok(Edited { list: done.list, count: done.count })
+}
+
+#[tauri::command(async)]
+fn undo(app: AppHandle, core: tauri::State<Core>) -> Res<Option<String>> {
+    let what = with_db(&core, |db| db.undo())?;
+    refresh_lists(&app, &core)?;
+    Ok(what)
+}
+
+#[tauri::command(async)]
+fn rescan(app: AppHandle) -> Res<()> {
+    reload(&app)
+}
+
+/// Escolher arquivos de qualquer pasta e pôr na playlist. None = desistiu.
+#[tauri::command(async)]
+fn add_files(app: AppHandle, core: tauri::State<Core>, window: WebviewWindow, list: String) -> Res<Option<usize>> {
+    let folder = core.lib.read().unwrap().folder.clone();
+    let mut dialog = app.dialog().file().set_parent(&window).set_title("Adicionar músicas à playlist");
+    if !folder.is_empty() {
+        dialog = dialog.set_directory(folder);
+    }
+    let Some(files) = dialog.add_filter("Músicas", &track::AUDIO_EXTS).blocking_pick_files() else {
+        return Ok(None);
+    };
+    let paths: Vec<PathBuf> =
+        files.into_iter().filter_map(|f| f.into_path().ok()).filter(|p| track::is_audio(p)).collect();
+    let done = with_db(&core, |db| {
+        let tracks = db.register(&paths)?;
+        db.edit(Edit::Add { list, tracks })
+    })?;
+    reload(&app)?;
+    Ok(Some(done.count))
+}
+
+// ---------------------------------------------------------------- letras
+/// Preferências do app novo (app-novo/config.json).
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Prefs {
+    /// busca online de letras: "off", "manual" ou "auto"
+    lyrics_search: String,
+    /// idioma da tradução mostrada; "" = nenhuma
+    translation: String,
+    /// pastas das músicas; None = ainda não definidas (primeira vez)
+    folders: Option<Vec<PathBuf>>,
+    subfolders: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs { lyrics_search: "manual".into(), translation: String::new(), folders: None, subfolders: true }
+    }
+}
+
+impl Prefs {
+    fn folders(&self) -> Folders {
+        Folders { list: self.folders.clone().unwrap_or_default(), sub: self.subfolders }
+    }
+}
+
+fn read_prefs(dir: &std::path::Path) -> Prefs {
+    if let Some(p) = std::fs::read(dir.join("config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+        return p;
+    }
+    // primeira vez: as escolhas feitas no app em Python
+    let old = std::fs::read(library::data_dir().join("config.json")).unwrap_or_default();
+    let old: serde_json::Value = serde_json::from_slice(&old).unwrap_or_default();
+    let base = Prefs::default();
+    Prefs {
+        lyrics_search: old["lyrics_search"].as_str().map_or(base.lyrics_search, String::from),
+        translation: old["lyrics_translation"].as_str().map_or(base.translation, String::from),
+        ..Prefs::default()
+    }
+}
+
+#[tauri::command]
+fn prefs(core: tauri::State<Core>) -> Prefs {
+    core.prefs.read().unwrap().clone()
+}
+
+#[tauri::command]
+fn set_prefs(app: AppHandle, core: tauri::State<Core>, prefs: Prefs) -> Res<()> {
+    let all = {
+        let mut p = core.prefs.write().unwrap();
+        (p.lyrics_search, p.translation) = (prefs.lyrics_search, prefs.translation); // as pastas têm comandos próprios
+        p.clone()
+    };
+    let id = core.last.lock().unwrap().as_ref().and_then(|s| s.id.clone());
+    if let Some(id) = id {
+        find_lyrics(&app, id);
+    }
+    save_prefs(&core.dir, &all)
+}
+
+fn save_prefs(dir: &std::path::Path, prefs: &Prefs) -> Res<()> {
+    save_json(&dir.join("config.json"), prefs).map_err(|e| format!("não foi possível guardar a escolha ({e})"))
+}
+
+// ---------------------------------------------------------------- configurações
+#[derive(Serialize)]
+struct FolderInfo {
+    path: PathBuf,
+    name: String,
+    count: usize,
+    exists: bool,
+}
+
+#[derive(Serialize)]
+struct LostTrack {
+    title: String,
+    artist: String,
+    path: PathBuf,
+    /// playlists em que ela está
+    lists: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct Settings {
+    folders: Vec<FolderInfo>,
+    subfolders: bool,
+    missing: Vec<LostTrack>,
+    /// quando foi a última cópia de segurança (segundos desde 1970)
+    backup: Option<f64>,
+    version: &'static str,
+}
+
+#[tauri::command(async)]
+fn settings(core: tauri::State<Core>) -> Settings {
+    let folders = core.folders();
+    let lib = core.lib.read().unwrap();
+    let mut counts: HashMap<&PathBuf, usize> = HashMap::new();
+    for f in lib.tracks.values().filter(|t| !t.missing).filter_map(|t| folders.of(&t.path)) {
+        *counts.entry(f).or_default() += 1;
+    }
+    let info = |f: &PathBuf| FolderInfo {
+        name: f.file_name().map_or_else(|| f.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned()),
+        count: counts.get(f).copied().unwrap_or(0),
+        exists: f.is_dir(),
+        path: f.clone(),
+    };
+    let mut missing: Vec<LostTrack> = lib
+        .tracks
+        .values()
+        .filter(|t| t.missing)
+        .map(|t| LostTrack {
+            title: t.title.clone(),
+            artist: t.artist.clone(),
+            path: t.path.clone(),
+            lists: lib.playlists.iter().filter(|p| p.tracks.contains(&t.id)).map(|p| p.name.clone()).collect(),
+        })
+        .collect();
+    missing.sort_by_key(|t| (t.artist.to_lowercase(), t.title.to_lowercase()));
+    let copies = std::fs::read_dir(core.dir.join("backup")).into_iter().flatten().flatten();
+    let newest = copies.filter_map(|e| e.metadata().ok()?.modified().ok()).max();
+    Settings {
+        folders: folders.list.iter().map(info).collect(),
+        subfolders: folders.sub,
+        missing,
+        backup: newest.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()),
+        version: env!("CARGO_PKG_VERSION"),
+    }
+}
+
+fn set_folders(app: &AppHandle, core: &Core, folders: Folders) -> Res<()> {
+    with_db(core, |_| Ok(()))?; // sem poder gravar no banco, as músicas novas não entrariam
+    let all = {
+        let mut p = core.prefs.write().unwrap();
+        (p.folders, p.subfolders) = (Some(folders.list), folders.sub);
+        p.clone()
+    };
+    save_prefs(&core.dir, &all)?;
+    reload(app)
+}
+
+/// Escolher mais uma pasta. false = desistiu.
+#[tauri::command(async)]
+fn folder_add(app: AppHandle, core: tauri::State<Core>, window: WebviewWindow) -> Res<bool> {
+    let mut folders = core.folders();
+    let mut dialog = app.dialog().file().set_parent(&window).set_title("Adicionar pasta de músicas");
+    if let Some(dir) = folders.list.first().filter(|d| d.is_dir()) {
+        dialog = dialog.set_directory(dir);
+    }
+    let Some(dir) = dialog.blocking_pick_folder() else { return Ok(false) };
+    let dir = dir.into_path().map_err(|e| e.to_string())?;
+    if let Some(f) = folders.has(&dir) {
+        return Err(if track::norm(f) == track::norm(&dir) {
+            "essa pasta já está na lista".into()
+        } else {
+            format!("essa pasta já está incluída, dentro de “{}”", f.display())
+        });
+    }
+    folders.list.push(dir);
+    set_folders(&app, &core, folders)?;
+    Ok(true)
+}
+
+/// Tira a pasta da lista: as músicas saem de "Todas as músicas" e continuam nas playlists.
+#[tauri::command(async)]
+fn folder_remove(app: AppHandle, core: tauri::State<Core>, path: PathBuf) -> Res<()> {
+    let mut folders = core.folders();
+    folders.list.retain(|f| *f != path);
+    set_folders(&app, &core, folders)
+}
+
+#[tauri::command(async)]
+fn folder_sub(app: AppHandle, core: tauri::State<Core>, on: bool) -> Res<()> {
+    let folders = Folders { sub: on, ..core.folders() };
+    set_folders(&app, &core, folders)
+}
+
+#[tauri::command]
+fn open_backups(core: tauri::State<Core>) -> Res<()> {
+    let dir = core.dir.join("backup");
+    let open = std::process::Command::new("explorer").arg(dir).spawn();
+    open.map(drop).map_err(|e| format!("não foi possível abrir a pasta ({e})"))
+}
+
+#[derive(Serialize)]
+struct LyricsView {
+    #[serde(flatten)]
+    lyrics: Option<lyrics::Lyrics>,
+    /// idiomas com tradução guardada: [código, nome]
+    langs: Vec<(&'static str, &'static str)>,
+    note: Option<&'static str>,
+    /// feita à mão no editor
+    edited: bool,
+    /// busca automática: "searching", "none", "unsure" ou a mensagem de erro
+    auto: Option<String>,
+}
+
+fn song(core: &Core, id: &str) -> Res<Track> {
+    core.lib.read().unwrap().tracks.get(id).cloned().ok_or_else(|| "música não encontrada".into())
+}
+
+#[tauri::command(async)]
+fn lyrics_of(core: tauri::State<Core>, id: String) -> Res<LyricsView> {
+    let path = song(&core, &id)?.path;
+    let mut lyr = lyrics::load(&path)?;
+    let have = lyrics::languages(&path);
+    let lang = core.prefs.read().unwrap().translation.clone();
+    let mut note = None;
+    if let Some(l) = lyr.as_mut().filter(|_| have.contains(&lang.as_str())) {
+        note = lyrics::translate(&path, &lang, l)?;
+    }
+    Ok(LyricsView {
+        edited: lyr.is_some() && lyrics::hand_edited(&path),
+        lyrics: lyr,
+        langs: lyrics::LANGS.into_iter().filter(|l| have.contains(&l.0)).collect(),
+        note,
+        auto: core.searched.lock().unwrap().get(&id).cloned(),
+    })
+}
+
+/// Busca no LRCLIB: a primeira pelo título e artista da música; depois, pelo texto digitado.
+#[tauri::command(async)]
+fn lyrics_search(core: tauri::State<Core>, id: String, query: Option<String>) -> Res<Vec<lrclib::Shown>> {
+    if core.prefs.read().unwrap().lyrics_search == "off" {
+        return Err("a busca online está desativada".into());
+    }
+    let t = song(&core, &id)?;
+    let found = match &query {
+        Some(q) => lrclib::search(Some(q), None, None)?,
+        None => {
+            let found = lrclib::search(None, Some(&t.title), Some(&t.artist))?;
+            if found.is_empty() { lrclib::search(Some(&format!("{} {}", t.artist, t.title)), None, None)? } else { found }
+        }
+    };
+    Ok(lrclib::ranked(found, t.duration))
+}
+
+#[tauri::command(async)]
+fn lyrics_use(app: AppHandle, core: tauri::State<Core>, id: String, found: lrclib::Found) -> Res<()> {
+    lyrics_write(app, core, id, found.to_lrc())
+}
+
+#[tauri::command(async)]
+fn lyrics_write(app: AppHandle, core: tauri::State<Core>, id: String, text: String) -> Res<()> {
+    let t = song(&core, &id)?;
+    if !t.path.is_file() {
+        return Err("o arquivo desta música não foi encontrado".into());
+    }
+    lyrics::save(&t.path, &text)?;
+    core.searched.lock().unwrap().remove(&id);
+    let _ = app.emit("lyrics", id);
+    Ok(())
+}
+
+/// Escolher um arquivo de letra. Só lê: quem grava é `lyrics_write`, depois da confirmação.
+#[tauri::command(async)]
+fn lyrics_pick(app: AppHandle, core: tauri::State<Core>, window: WebviewWindow, id: String) -> Res<Option<(String, String)>> {
+    let path = song(&core, &id)?.path;
+    let mut dialog = app.dialog().file().set_parent(&window).set_title("Importar letra");
+    if let Some(dir) = path.parent().filter(|d| d.is_dir()) {
+        dialog = dialog.set_directory(dir);
+    }
+    let Some(file) = dialog.add_filter("Letras", &["lrc", "txt"]).blocking_pick_file() else { return Ok(None) };
+    let file = file.into_path().map_err(|e| e.to_string())?;
+    let text = lyrics::read_text(&file)?;
+    if lyrics::parse(&text).is_none() {
+        return Err("o arquivo não tem nenhuma linha de letra".into());
+    }
+    Ok(Some((file.file_name().unwrap_or_default().to_string_lossy().into_owned(), text)))
+}
+
+/// Modo automático: procura a letra da música que começou a tocar, se ela não tiver, e só guarda
+/// quando não há dúvida. Cada música é procurada uma vez por execução.
+fn find_lyrics(app: &AppHandle, id: String) {
+    let core = app.state::<Core>();
+    if core.prefs.read().unwrap().lyrics_search != "auto" {
+        return;
+    }
+    let Ok(t) = song(&core, &id) else { return };
+    if !t.path.is_file() || lyrics::lyrics_path(&t.path).exists() {
+        return;
+    }
+    if core.searched.lock().unwrap().contains_key(&id) {
+        return;
+    }
+    core.searched.lock().unwrap().insert(id.clone(), "searching".into());
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let core = app.state::<Core>();
+        let length = if t.duration > 0.0 { t.duration } else { covers::info(&t.path).duration };
+        let result = match lrclib::search(None, Some(&t.title), Some(&t.artist)) {
+            Err(e) => Some(e),
+            Ok(found) if found.is_empty() => Some("none".into()),
+            Ok(found) => match lrclib::sure(found, &t.artist, &t.title, length) {
+                None => Some("unsure".into()),
+                // pode ter ganhado uma letra enquanto a busca corria
+                Some(_) if lyrics::lyrics_path(&t.path).exists() => None,
+                Some(f) => lyrics::save(&t.path, &f.to_lrc()).err(),
+            },
+        };
+        match result {
+            Some(r) => core.searched.lock().unwrap().insert(id.clone(), r),
+            None => core.searched.lock().unwrap().remove(&id),
+        };
+        if !core.asleep.load(Ordering::Relaxed) {
+            let _ = app.emit("lyrics", id);
+        }
+    });
+}
+
+// ---------------------------------------------------------------- editor de letra
+#[tauri::command(async)]
+fn editor_open(core: tauri::State<Core>, id: String) -> Res<Doc> {
+    let t = song(&core, &id)?;
+    editor::open(&t.path, &t.artist, &t.title)
+}
+
+#[tauri::command(async)]
+fn editor_text(doc: Doc, text: String) -> Doc {
+    editor::retext(doc, &text)
+}
+
+#[tauri::command(async)]
+fn editor_paste(texts: Vec<String>, translation: String, original: String) -> Res<Translation> {
+    editor::paste(&texts, &translation, &original)
+}
+
+#[tauri::command(async)]
+fn editor_save(app: AppHandle, core: tauri::State<Core>, id: String, doc: Doc, original: bool, changed: HashSet<String>) -> Res<()> {
+    let t = song(&core, &id)?;
+    if !t.path.is_file() {
+        return Err("o arquivo da música não está mais no lugar; use “Exportar .lrc” para não perder a letra".into());
+    }
+    doc.save(&t.path, original, &changed)?;
+    core.searched.lock().unwrap().remove(&id);
+    let _ = app.emit("lyrics", id);
+    Ok(())
+}
+
+/// Guarda uma cópia da letra em outro lugar. None = desistiu.
+#[tauri::command(async)]
+fn editor_export(app: AppHandle, core: tauri::State<Core>, window: WebviewWindow, id: String, doc: Doc) -> Res<Option<String>> {
+    let text = doc.lrc()?;
+    let to = lyrics::lyrics_path(&song(&core, &id)?.path);
+    let name = to.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut dialog = app.dialog().file().set_parent(&window).set_title("Exportar letra").set_file_name(name);
+    if let Some(dir) = to.parent().filter(|d| d.is_dir()) {
+        dialog = dialog.set_directory(dir);
+    }
+    let Some(file) = dialog.add_filter("Letra", &["lrc"]).blocking_save_file() else { return Ok(None) };
+    let file = file.into_path().map_err(|e| e.to_string())?;
+    lyrics::write_atomic(&file, &text)?;
+    if track::norm(&file) == track::norm(&to) {
+        let _ = app.emit("lyrics", id);
+    }
+    Ok(Some(file.file_name().unwrap_or_default().to_string_lossy().into_owned()))
+}
+
+/// Há mudanças não salvas no editor: fechar o app pergunta antes.
+#[tauri::command]
+fn editor_dirty(core: tauri::State<Core>, dirty: bool) {
+    core.unsaved.store(dirty, Ordering::Relaxed);
+}
+
+#[tauri::command]
+fn quit(window: WebviewWindow) {
+    let _ = window.destroy();
+}
+
+#[tauri::command]
+fn fullscreen(window: WebviewWindow, on: bool) {
+    let _ = window.set_fullscreen(on);
+}
+
+/// Voltando ao app: se algum arquivo saiu do lugar (renomeado pelo Explorer, por exemplo), procura.
+fn check_files(app: &AppHandle) {
+    let core = app.state::<Core>();
+    {
+        let mut last = core.checked.lock().unwrap();
+        if last.elapsed() < Duration::from_secs(5) {
+            return;
+        }
+        *last = Instant::now();
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let core = app.state::<Core>();
+        let paths: Vec<PathBuf> =
+            core.lib.read().unwrap().tracks.values().filter(|t| !t.missing).map(|t| t.path.clone()).collect();
+        if paths.iter().any(|p| !p.is_file()) {
+            if let Err(e) = reload(&app) {
+                eprintln!("arquivos: {e}");
+            }
+        }
+    });
+}
+
+enum Task {
+    Session(Saved),
+    Stop(Sender<()>),
+}
+
+/// Guarda a sessão no banco (o celular continua de onde o PC parou) e, a cada 2 s, vê se o celular
+/// ou o app em Python mudaram algo.
+fn watch(app: AppHandle, jobs: Receiver<Task>) {
+    let core = app.state::<Core>();
+    let mut last = None;
+    loop {
+        match jobs.recv_timeout(Duration::from_secs(2)) {
+            Ok(Task::Session(s)) => {
+                let json = session_json(&s, &core.lib.read().unwrap());
+                if let Err(e) = with_db(&core, |db| db.save_session(json)) {
+                    eprintln!("sessão: {e}");
+                }
+            }
+            Ok(Task::Stop(done)) => {
+                let _ = done.send(());
+                return;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        if with_db(&core, |db| Ok(db.changed_outside())) == Ok(true) {
+            let err = reload(&app).err();
+            if err.is_some() && err != last {
+                eprintln!("recarregar: {}", err.as_deref().unwrap_or_default());
+            }
+            last = err;
+        }
+    }
+}
+
+/// Formato do app em Python (as listas vão pelo nome).
+fn session_json(s: &Saved, lib: &Library) -> serde_json::Value {
+    let view = match lib.playlists.iter().find(|p| p.id == s.view) {
+        Some(p) if p.favorites => "__favoritas__",
+        Some(p) => &p.name,
+        None => "__biblioteca__",
+    };
+    serde_json::json!({
+        "view": view, "queue_view": view, "shuffle": s.shuffle, "repeat": s.repeat as u8,
+        "queue": s.queue, "current": s.queue.get(s.index), "pos": s.pos,
+    })
+}
+
+// ---------------------------------------------------------------- eventos do player
+fn on_event(app: &AppHandle, media: &mut Option<MediaControls>, ev: Event) {
+    let core = app.state::<Core>();
+    let awake = !core.asleep.load(Ordering::Relaxed);
+    match ev {
+        Event::State(s) => {
+            let changed = {
+                let mut last = core.last.lock().unwrap();
+                let changed = last.as_ref().is_none_or(|l| l.id != s.id || l.duration != s.duration);
+                *last = Some(s.clone());
+                changed
+            };
+            if awake {
+                let _ = app.emit("state", &s);
+            }
+            if s.playing {
+                if let Some(id) = &s.id {
+                    find_lyrics(app, id.clone());
+                }
+            }
+            update_system(app, &core, media, &s, changed);
+        }
+        Event::Queue(q) if awake => drop(app.emit("queue", q)),
+        Event::Queue(_) => {}
+        Event::Error(e) => {
+            eprintln!("{e}");
+            if awake {
+                let _ = app.emit("error", e);
+            }
+        }
+    }
+}
+
+/// Controle de mídia do Windows e botões da barra de tarefas.
+fn update_system(app: &AppHandle, core: &Core, media: &mut Option<MediaControls>, s: &State, changed: bool) {
+    if let Some(m) = media {
+        if changed {
+            let track = s.id.as_ref().and_then(|id| core.lib.read().unwrap().tracks.get(id).cloned());
+            if let Some(t) = track {
+                let cover = thumb_of(core, &t.id, covers::SIZES[1])
+                    .or_else(|| default_cover(core))
+                    .map(|p| format!("file://{}", p.display()));
+                let mut meta = MediaMetadata {
+                    title: Some(&t.title),
+                    artist: Some(&t.artist),
+                    album: None,
+                    cover_url: cover.as_deref(),
+                    duration: Some(Duration::from_secs_f64(s.duration.max(0.0))),
+                };
+                if m.set_metadata(meta.clone()).is_err() {
+                    meta.cover_url = None; // a capa não abriu: pelo menos título e artista
+                    let _ = m.set_metadata(meta);
+                }
+            }
+        }
+        let progress = Some(MediaPosition(Duration::from_secs_f64(s.pos.max(0.0))));
+        let _ = m.set_playback(match (&s.id, s.playing) {
+            (None, _) => MediaPlayback::Stopped,
+            (_, true) => MediaPlayback::Playing { progress },
+            (_, false) => MediaPlayback::Paused { progress },
+        });
+    }
+    #[cfg(windows)]
+    if let Some(ptr) = *core.taskbar.lock().unwrap() {
+        let playing = s.playing;
+        let _ = app.run_on_main_thread(move || unsafe {
+            (*(ptr as *mut taskbar::Taskbar)).set_playing(playing)
+        });
+    }
+}
+
+/// Sem capa, o controle de mídia mostra o ícone do app (senão ficaria a capa da música anterior).
+fn default_cover(core: &Core) -> Option<PathBuf> {
+    let path = core.dir.join("sem-capa.png");
+    if !path.is_file() {
+        std::fs::write(&path, include_bytes!("../icons/128x128@2x.png")).ok()?;
+    }
+    Some(path)
+}
+
+fn media_controls(window: &WebviewWindow, tx: Sender<Cmd>) -> Option<MediaControls> {
+    #[cfg(windows)]
+    let hwnd = Some(window.hwnd().ok()?.0);
+    #[cfg(not(windows))]
+    let hwnd = None;
+    let mut m = MediaControls::new(PlatformConfig { dbus_name: "player", display_name: APP_NAME, hwnd }).ok()?;
+    let core_app = window.app_handle().clone();
+    m.attach(move |e| {
+        let jump = |delta: f64| {
+            let pos = core_app.state::<Core>().last.lock().unwrap().as_ref().map_or(0.0, |s| s.pos);
+            Cmd::Seek { pos: pos + delta }
+        };
+        let cmd = match e {
+            MediaControlEvent::Play => Cmd::Resume,
+            MediaControlEvent::Pause | MediaControlEvent::Stop => Cmd::Pause,
+            MediaControlEvent::Toggle => Cmd::Toggle,
+            MediaControlEvent::Next => Cmd::Next,
+            MediaControlEvent::Previous => Cmd::Prev,
+            MediaControlEvent::SetPosition(p) => Cmd::Seek { pos: p.0.as_secs_f64() },
+            MediaControlEvent::Seek(SeekDirection::Forward) => jump(5.0),
+            MediaControlEvent::Seek(SeekDirection::Backward) => jump(-5.0),
+            _ => return,
+        };
+        let _ = tx.send(cmd);
+    })
+    .ok()?;
+    Some(m)
+}
+
+// ---------------------------------------------------------------- economia com a janela minimizada
+/// Minimizada: esconde e suspende o WebView2 (scripts parados, memória devolvida). O áudio é do
+/// Rust e continua. Ao voltar, a interface recebe o estado atual.
+fn set_asleep(window: &WebviewWindow, asleep: bool) {
+    let core = window.state::<Core>();
+    if core.asleep.swap(asleep, Ordering::Relaxed) == asleep {
+        return;
+    }
+    #[cfg(windows)]
+    let _ = window.with_webview(move |w| unsafe {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+        use webview2_com::TrySuspendCompletedHandler;
+        use windows::core::Interface;
+        let c = w.controller();
+        let _ = c.SetIsVisible(!asleep); // ao voltar a ser visível, o WebView2 acorda sozinho
+        if asleep {
+            if let Ok(v) = c.CoreWebView2().and_then(|v| v.cast::<ICoreWebView2_3>()) {
+                let _ = v.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(()))));
+            }
+        }
+    });
+    if !asleep {
+        if core.stale.swap(false, Ordering::Relaxed) {
+            let _ = window.emit("library", snapshot(&core));
+        }
+        core.send(Cmd::Sync);
+    }
+}
+
+// ---------------------------------------------------------------- início
+/// Continua de onde parou: o que foi usado por último, este app ou o em Python.
+fn read_saved(dir: &std::path::Path, lib: &Library, session: serde_json::Value) -> Saved {
+    let own = std::fs::read(dir.join("estado.json")).ok();
+    let own = own.and_then(|b| serde_json::from_slice::<Saved>(&b).ok()).unwrap_or_default();
+    let queue: Vec<String> = serde_json::from_value(session["queue"].clone()).unwrap_or_default();
+    let index = queue.iter().position(|id| Some(id.as_str()) == session["current"].as_str());
+    let (Some(index), true) = (index, session["updated"].as_f64().unwrap_or(0.0) > own.updated + 2.0) else {
+        return own;
+    };
+    let from = session["queue_view"].as_str().unwrap_or_default();
+    let view = match from {
+        "__favoritas__" => db::FAVORITES.to_string(),
+        name => lib.playlists.iter().find(|p| p.name == name).map_or("biblioteca".into(), |p| p.id.clone()),
+    };
+    Saved { queue, index, view, pos: session["pos"].as_f64().unwrap_or(0.0), ..own }
+}
+
+fn save_json(path: &std::path::Path, value: &impl Serialize) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec(value)?)?;
+    std::fs::rename(&tmp, path)
+}
+
+fn write_saved(dir: &std::path::Path, s: &Saved) {
+    if let Err(e) = save_json(&dir.join("estado.json"), s) {
+        eprintln!("não foi possível guardar o estado: {e}");
+    }
+}
+
+/// Abre o banco e faz a cópia de segurança do dia. Sem a cópia, o app só lê: (banco, motivo).
+fn open_database(dir: &std::path::Path) -> (Option<Db>, Option<String>) {
+    let file = library::data_dir().join("biblioteca.db");
+    if !file.is_file() {
+        return (None, None);
+    }
+    match Db::open(&file) {
+        Ok(db) => {
+            let why = db.backup(&dir.join("backup")).err();
+            (Some(db), why.map(|e| format!("só leitura: a cópia de segurança do banco falhou ({e})")))
+        }
+        Err(e) => {
+            eprintln!("banco: {e}");
+            (None, Some(format!("não foi possível abrir o banco: {e}")))
+        }
+    }
+}
+
+/// Cria a janela. Ela é feita aqui (e não na configuração) para os dados do WebView2 ficarem na
+/// pasta do app. Ao reabrir logo depois de fechar ou de uma queda, o WebView2 anterior ainda pode
+/// estar segurando essa pasta e a criação falha: tenta de novo por até 10 s.
+fn create_window(app: &tauri::App, data: PathBuf) -> tauri::Result<WebviewWindow> {
+    let start = Instant::now();
+    loop {
+        let made = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
+            .title(APP_NAME)
+            .inner_size(1240.0, 780.0)
+            .min_inner_size(860.0, 560.0)
+            .center()
+            .theme(Some(tauri::Theme::Dark))
+            .background_color(tauri::window::Color(10, 10, 10, 255))
+            .data_directory(data.clone())
+            .build();
+        match made {
+            Err(e) if start.elapsed() < Duration::from_secs(10) => {
+                eprintln!("janela: {e}; tentando de novo");
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            other => return other,
+        }
+    }
+}
+
+fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = library::data_dir().join("app-novo"); // miniaturas, estado e cópias de segurança
+    std::fs::create_dir_all(&dir)?;
+    let (mut db, mut read_only) = open_database(&dir);
+    let mut prefs = read_prefs(&dir);
+    let mut lib = Library::default();
+    let mut session = serde_json::Value::Null;
+    if let Some(db) = &mut db {
+        if prefs.folders.is_none() {
+            match Folders::first(db) {
+                Ok(f) => prefs.folders = Some(f.list),
+                Err(e) => eprintln!("pastas: {e}"),
+            }
+            let _ = save_prefs(&dir, &prefs);
+        }
+        let read = Library::read(db, &prefs.folders(), read_only.is_none(), None).or_else(|e| {
+            read_only = Some(format!("só leitura: {e}"));
+            Library::read(db, &prefs.folders(), false, None)
+        });
+        match read {
+            Ok(l) => lib = l,
+            Err(e) => read_only = Some(e),
+        }
+        session = db.meta("session_pc").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    }
+    let saved = read_saved(&dir, &lib, session);
+    let (jobs, todo) = channel();
+    let lib = Arc::new(RwLock::new(lib));
+    let (tx, rx) = channel();
+    app.manage(Core {
+        db: Mutex::new(db),
+        read_only,
+        lib: lib.clone(),
+        tx: Mutex::new(tx.clone()),
+        jobs: Mutex::new(jobs.clone()),
+        stale: AtomicBool::new(false),
+        prefs: RwLock::new(prefs),
+        unsaved: AtomicBool::new(false),
+        searched: Mutex::default(),
+        checked: Mutex::new(Instant::now()),
+        dir: dir.clone(),
+        asleep: AtomicBool::new(false),
+        last: Mutex::new(None),
+        #[cfg(windows)]
+        taskbar: Mutex::new(None),
+    });
+
+    let window = create_window(app, dir.join("webview"))?;
+    #[cfg(feature = "inspecao")]
+    inspecao::start(window.clone());
+
+    #[cfg(windows)]
+    match taskbar::install(window.hwnd()?, tx.clone()) {
+        Ok(t) => *app.state::<Core>().taskbar.lock().unwrap() = Some(t as usize),
+        Err(e) => eprintln!("botões da barra de tarefas indisponíveis: {e}"),
+    }
+    let media = Mutex::new(media_controls(&window, tx.clone()));
+    if media.lock().unwrap().is_none() {
+        eprintln!("controle de mídia do Windows indisponível");
+    }
+
+    let handle = app.handle().clone();
+    let engine = Engine::new(
+        lib,
+        tx,
+        saved,
+        Box::new(move |ev| on_event(&handle, &mut media.lock().unwrap(), ev)),
+        Box::new(move |s| {
+            write_saved(&dir, s);
+            let _ = jobs.send(Task::Session(s.clone()));
+        }),
+    );
+    std::thread::Builder::new().name("audio".into()).spawn(move || engine.run(rx))?;
+    let handle = app.handle().clone();
+    std::thread::spawn(move || {
+        scan_info(&handle);
+        watch(handle.clone(), todo);
+    });
+    Ok(())
+}
+
+fn serve_cover(app: &AppHandle, uri: &tauri::http::Uri) -> Response<Vec<u8>> {
+    let core = app.state::<Core>();
+    let mut parts = uri.path().trim_matches('/').split('/');
+    let size = parts.next().and_then(|s| s.parse().ok()).filter(|s| covers::SIZES.contains(s));
+    let data = size
+        .zip(parts.next())
+        .and_then(|(size, id)| thumb_of(&core, id, size))
+        .and_then(|p| std::fs::read(p).ok());
+    let reply = Response::builder();
+    match data {
+        Some(d) => reply.header("Content-Type", "image/jpeg").header("Cache-Control", "max-age=3600").body(d),
+        None => reply.status(StatusCode::NOT_FOUND).body(vec![]),
+    }
+    .unwrap()
+}
+
+pub fn run() {
+    // capas: dois ajudantes bastam, e assim nunca há muitas imagens grandes abertas juntas
+    type Job = (AppHandle, tauri::http::Uri, tauri::UriSchemeResponder);
+    let (jobs, work) = channel::<Job>();
+    let work = Arc::new(Mutex::new(work));
+    for _ in 0..2 {
+        let work = work.clone();
+        std::thread::spawn(move || loop {
+            let job = work.lock().unwrap().recv();
+            let Ok((app, uri, responder)) = job else { return };
+            responder.respond(serve_cover(&app, &uri));
+        });
+    }
+    let jobs = Mutex::new(jobs);
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .register_asynchronous_uri_scheme_protocol("capa", move |ctx, req, responder| {
+            let _ = jobs.lock().unwrap().send((ctx.app_handle().clone(), req.uri().clone(), responder));
+        })
+        .invoke_handler(tauri::generate_handler![
+            load, player, cover_color, read_only, edit, undo, rescan, add_files, prefs, set_prefs,
+            lyrics_of, lyrics_search, lyrics_use, lyrics_write, lyrics_pick, fullscreen,
+            editor_open, editor_text, editor_paste, editor_save, editor_export, editor_dirty, quit,
+            settings, folder_add, folder_remove, folder_sub, open_backups
+        ])
+        .setup(setup)
+        .on_window_event(|window, event| match event {
+            WindowEvent::Resized(_) => {
+                if let Some(w) = window.get_webview_window("main") {
+                    set_asleep(&w, window.is_minimized().unwrap_or(false));
+                }
+            }
+            WindowEvent::Focused(true) => check_files(window.app_handle()),
+            WindowEvent::CloseRequested { api, .. } if window.state::<Core>().unsaved.load(Ordering::Relaxed) => {
+                api.prevent_close();
+                let _ = window.unminimize(); // a pergunta precisa aparecer
+                let _ = window.emit("closing", ());
+            }
+            WindowEvent::Destroyed => {
+                let (tx, rx) = channel();
+                window.state::<Core>().send(Cmd::Quit(tx));
+                let _ = rx.recv_timeout(Duration::from_secs(2)); // guarda música e tempo
+                let (tx, rx) = channel();
+                let _ = window.state::<Core>().jobs.lock().unwrap().send(Task::Stop(tx));
+                let _ = rx.recv_timeout(Duration::from_secs(2)); // e a sessão no banco
+            }
+            _ => {}
+        })
+        .run(tauri::generate_context!())
+        .expect("erro ao iniciar o app");
+}

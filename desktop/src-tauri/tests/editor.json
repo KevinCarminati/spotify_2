@@ -1,0 +1,1264 @@
+{
+ "texto": [
+  {
+   "text": "Um\nDois\n\n♪\nTrês\n",
+   "rows": [
+    {
+     "t": null,
+     "text": "Um",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "",
+     "blank": true
+    },
+    {
+     "t": null,
+     "text": "Três",
+     "blank": false
+    }
+   ],
+   "offset": null,
+   "headers": []
+  },
+  {
+   "text": "[ar:X]\n[offset:-300]\n\n[00:05.00][00:01.00]Refrão\n[00:03.10]Meio\n\n[00:04]♪",
+   "rows": [
+    {
+     "t": 1.0,
+     "text": "Refrão",
+     "blank": false
+    },
+    {
+     "t": 3.1,
+     "text": "Meio",
+     "blank": false
+    },
+    {
+     "t": 4.0,
+     "text": "",
+     "blank": true
+    },
+    {
+     "t": 5.0,
+     "text": "Refrão",
+     "blank": false
+    }
+   ],
+   "offset": -0.3,
+   "headers": [
+    [
+     "ar",
+     "X"
+    ]
+   ]
+  },
+  {
+   "text": "[00:05.00]B\nsem tempo\n[00:01.00]A",
+   "rows": [
+    {
+     "t": 5.0,
+     "text": "B",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "sem tempo",
+     "blank": false
+    },
+    {
+     "t": 1.0,
+     "text": "A",
+     "blank": false
+    }
+   ],
+   "offset": null,
+   "headers": []
+  },
+  {
+   "text": "\r\n [Refrão: Z]\r\n<00:01.00>oi <00:02.00>lá\u0007",
+   "rows": [
+    {
+     "t": null,
+     "text": "[Refrão: Z]",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "oi lá",
+     "blank": false
+    }
+   ],
+   "offset": null,
+   "headers": []
+  },
+  {
+   "text": "",
+   "rows": [],
+   "offset": null,
+   "headers": []
+  },
+  {
+   "text": "[re:Spotify 2 - editor]\n[00:01.005]a",
+   "rows": [
+    {
+     "t": 1.005,
+     "text": "a",
+     "blank": false
+    }
+   ],
+   "offset": null,
+   "headers": [
+    [
+     "re",
+     "Spotify 2 - editor"
+    ]
+   ]
+  }
+ ],
+ "muda": [
+  {
+   "old": [
+    {
+     "t": 1.0,
+     "text": "Um",
+     "blank": false
+    },
+    {
+     "t": 2.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "Três",
+     "blank": true
+    },
+    {
+     "t": 4.0,
+     "text": "",
+     "blank": false
+    },
+    {
+     "t": 5.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": 6.0,
+     "text": "Fim",
+     "blank": false
+    }
+   ],
+   "tr": [
+    "1",
+    "2",
+    "3",
+    "",
+    "2b",
+    "f"
+   ],
+   "text": "Um\nDois\nTrês\n♪\nDois\nFim",
+   "rows": [
+    {
+     "t": 1.0,
+     "text": "Um",
+     "blank": false
+    },
+    {
+     "t": 2.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "Três",
+     "blank": false
+    },
+    {
+     "t": 4.0,
+     "text": "",
+     "blank": false
+    },
+    {
+     "t": 5.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": 6.0,
+     "text": "Fim",
+     "blank": false
+    }
+   ],
+   "tr2": [
+    "1",
+    "2",
+    "3",
+    "",
+    "2b",
+    "f"
+   ]
+  },
+  {
+   "old": [
+    {
+     "t": 1.0,
+     "text": "Um",
+     "blank": false
+    },
+    {
+     "t": 2.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "Três",
+     "blank": true
+    },
+    {
+     "t": 4.0,
+     "text": "",
+     "blank": false
+    },
+    {
+     "t": 5.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": 6.0,
+     "text": "Fim",
+     "blank": false
+    }
+   ],
+   "tr": [
+    "1",
+    "2",
+    "3",
+    "",
+    "2b",
+    "f"
+   ],
+   "text": "Um!\nDois\nTrês\n♪\nDois\nFim",
+   "rows": [
+    {
+     "t": 1.0,
+     "text": "Um!",
+     "blank": false
+    },
+    {
+     "t": 2.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "Três",
+     "blank": false
+    },
+    {
+     "t": 4.0,
+     "text": "",
+     "blank": false
+    },
+    {
+     "t": 5.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": 6.0,
+     "text": "Fim",
+     "blank": false
+    }
+   ],
+   "tr2": [
+    "1",
+    "2",
+    "3",
+    "",
+    "2b",
+    "f"
+   ]
+  },
+  {
+   "old": [
+    {
+     "t": 1.0,
+     "text": "Um",
+     "blank": false
+    },
+    {
+     "t": 2.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "Três",
+     "blank": true
+    },
+    {
+     "t": 4.0,
+     "text": "",
+     "blank": false
+    },
+    {
+     "t": 5.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": 6.0,
+     "text": "Fim",
+     "blank": false
+    }
+   ],
+   "tr": [
+    "1",
+    "2",
+    "3",
+    "",
+    "2b",
+    "f"
+   ],
+   "text": "Novo\nUm\nDois\nFim",
+   "rows": [
+    {
+     "t": null,
+     "text": "Novo",
+     "blank": false
+    },
+    {
+     "t": 1.0,
+     "text": "Um",
+     "blank": false
+    },
+    {
+     "t": 2.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": 6.0,
+     "text": "Fim",
+     "blank": false
+    }
+   ],
+   "tr2": [
+    "",
+    "1",
+    "2",
+    "f"
+   ]
+  },
+  {
+   "old": [
+    {
+     "t": 1.0,
+     "text": "Um",
+     "blank": false
+    },
+    {
+     "t": 2.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "Três",
+     "blank": true
+    },
+    {
+     "t": 4.0,
+     "text": "",
+     "blank": false
+    },
+    {
+     "t": 5.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": 6.0,
+     "text": "Fim",
+     "blank": false
+    }
+   ],
+   "tr": [
+    "1",
+    "2",
+    "3",
+    "",
+    "2b",
+    "f"
+   ],
+   "text": "Dois\nFim",
+   "rows": [
+    {
+     "t": 5.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": 6.0,
+     "text": "Fim",
+     "blank": false
+    }
+   ],
+   "tr2": [
+    "2b",
+    "f"
+   ]
+  },
+  {
+   "old": [
+    {
+     "t": 1.0,
+     "text": "Um",
+     "blank": false
+    },
+    {
+     "t": 2.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "Três",
+     "blank": true
+    },
+    {
+     "t": 4.0,
+     "text": "",
+     "blank": false
+    },
+    {
+     "t": 5.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": 6.0,
+     "text": "Fim",
+     "blank": false
+    }
+   ],
+   "tr": [
+    "1",
+    "2",
+    "3",
+    "",
+    "2b",
+    "f"
+   ],
+   "text": "Um\nDois\nTrês\n♪\nDois\nFinal\nMais",
+   "rows": [
+    {
+     "t": 1.0,
+     "text": "Um",
+     "blank": false
+    },
+    {
+     "t": 2.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "Três",
+     "blank": false
+    },
+    {
+     "t": 4.0,
+     "text": "",
+     "blank": false
+    },
+    {
+     "t": 5.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "Final",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "Mais",
+     "blank": false
+    }
+   ],
+   "tr2": [
+    "1",
+    "2",
+    "3",
+    "",
+    "2b",
+    "",
+    ""
+   ]
+  },
+  {
+   "old": [
+    {
+     "t": 1.0,
+     "text": "Um",
+     "blank": false
+    },
+    {
+     "t": 2.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "Três",
+     "blank": true
+    },
+    {
+     "t": 4.0,
+     "text": "",
+     "blank": false
+    },
+    {
+     "t": 5.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": 6.0,
+     "text": "Fim",
+     "blank": false
+    }
+   ],
+   "tr": [
+    "1",
+    "2",
+    "3",
+    "",
+    "2b",
+    "f"
+   ],
+   "text": "A\nB\nC",
+   "rows": [
+    {
+     "t": null,
+     "text": "A",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "B",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "C",
+     "blank": false
+    }
+   ],
+   "tr2": [
+    "",
+    "",
+    ""
+   ]
+  },
+  {
+   "old": [
+    {
+     "t": 1.0,
+     "text": "Um",
+     "blank": false
+    },
+    {
+     "t": 2.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "Três",
+     "blank": true
+    },
+    {
+     "t": 4.0,
+     "text": "",
+     "blank": false
+    },
+    {
+     "t": 5.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": 6.0,
+     "text": "Fim",
+     "blank": false
+    }
+   ],
+   "tr": [
+    "1",
+    "2",
+    "3",
+    "",
+    "2b",
+    "f"
+   ],
+   "text": "",
+   "rows": [],
+   "tr2": []
+  },
+  {
+   "old": [
+    {
+     "t": 1.0,
+     "text": "Um",
+     "blank": false
+    },
+    {
+     "t": 2.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "Três",
+     "blank": true
+    },
+    {
+     "t": 4.0,
+     "text": "",
+     "blank": false
+    },
+    {
+     "t": 5.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": 6.0,
+     "text": "Fim",
+     "blank": false
+    }
+   ],
+   "tr": [
+    "1",
+    "2",
+    "3",
+    "",
+    "2b",
+    "f"
+   ],
+   "text": "[00:09.00]Um\nDois",
+   "rows": [
+    {
+     "t": 9.0,
+     "text": "Um",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "Dois",
+     "blank": false
+    }
+   ],
+   "tr2": [
+    "1",
+    "2"
+   ]
+  },
+  {
+   "old": [
+    {
+     "t": 1.0,
+     "text": "Um",
+     "blank": false
+    },
+    {
+     "t": 2.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "Três",
+     "blank": true
+    },
+    {
+     "t": 4.0,
+     "text": "",
+     "blank": false
+    },
+    {
+     "t": 5.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": 6.0,
+     "text": "Fim",
+     "blank": false
+    }
+   ],
+   "tr": [
+    "1",
+    "2",
+    "3",
+    "",
+    "2b",
+    "f"
+   ],
+   "text": "Um\nDois e meio\nTrês e tal\nDois\nFim",
+   "rows": [
+    {
+     "t": 1.0,
+     "text": "Um",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "Dois e meio",
+     "blank": false
+    },
+    {
+     "t": null,
+     "text": "Três e tal",
+     "blank": false
+    },
+    {
+     "t": 5.0,
+     "text": "Dois",
+     "blank": false
+    },
+    {
+     "t": 6.0,
+     "text": "Fim",
+     "blank": false
+    }
+   ],
+   "tr2": [
+    "1",
+    "",
+    "",
+    "2b",
+    "f"
+   ]
+  }
+ ],
+ "cola": [
+  {
+   "texts": [
+    "Neon light on the window",
+    "Don’t stop the engine now",
+    "",
+    "We drive until the morning",
+    "and never look behind",
+    "Keep the radio on, keep the radio on",
+    "Neon light on the window",
+    "Don't stop the engine now",
+    "Oh oh oh",
+    "Último VERSO aqui",
+    "Straße"
+   ],
+   "trans": "a\nb\nc",
+   "orig": "",
+   "out": [
+    [
+     "a",
+     "b",
+     "",
+     "c",
+     "",
+     "",
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    [
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false
+    ],
+    []
+   ]
+  },
+  {
+   "texts": [
+    "Neon light on the window",
+    "Don’t stop the engine now",
+    "",
+    "We drive until the morning",
+    "and never look behind",
+    "Keep the radio on, keep the radio on",
+    "Neon light on the window",
+    "Don't stop the engine now",
+    "Oh oh oh",
+    "Último VERSO aqui",
+    "Straße"
+   ],
+   "trans": "t0\nt1\nt2\nt3\nt4\nt5\nt6\nt7\nt8\nt9\nt10\nt11\nt12",
+   "orig": "",
+   "out": [
+    [
+     "t0",
+     "t1",
+     "",
+     "t2",
+     "t3",
+     "t4",
+     "t5",
+     "t6",
+     "t7",
+     "t8",
+     "t9"
+    ],
+    [
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false
+    ],
+    [
+     "t10",
+     "t11",
+     "t12"
+    ]
+   ]
+  },
+  {
+   "texts": [
+    "Neon light on the window",
+    "Don’t stop the engine now",
+    "",
+    "We drive until the morning",
+    "and never look behind",
+    "Keep the radio on, keep the radio on",
+    "Neon light on the window",
+    "Don't stop the engine now",
+    "Oh oh oh",
+    "Último VERSO aqui",
+    "Straße"
+   ],
+   "trans": "[Verso]\nLuz\nNão pare\nDirigimos e nunca olhamos\nRádio 1\nRádio 2\nFinal",
+   "orig": "[Verso]\nNeon light on the window\nDont stop the engine now!\nWe drive until the morning and never look behind\nKeep the radio on\nKeep the radio on\nultimo verso aqui",
+   "out": [
+    [
+     "Luz",
+     "Não pare",
+     "",
+     "Dirigimos e nunca olhamos",
+     "",
+     "Rádio 1 Rádio 2",
+     "Luz",
+     "Não pare",
+     "",
+     "Final",
+     ""
+    ],
+    [
+     false,
+     false,
+     false,
+     false,
+     true,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false
+    ],
+    []
+   ]
+  },
+  {
+   "texts": [
+    "Neon light on the window",
+    "Don’t stop the engine now",
+    "",
+    "We drive until the morning",
+    "and never look behind",
+    "Keep the radio on, keep the radio on",
+    "Neon light on the window",
+    "Don't stop the engine now",
+    "Oh oh oh",
+    "Último VERSO aqui",
+    "Straße"
+   ],
+   "trans": "Luz\nNão\nDirig\nnunca\nRadio\nLuz2\nNão2\nrua",
+   "orig": "Neon lights on a window\nDo not stop that engine now\nWe drive until morning\nand never looked behind\nKeep the radio on, keep the radio on\nNeon light on the window\nDon't stop the engine now\nstrasse",
+   "out": [
+    [
+     "Luz2",
+     "Não2",
+     "",
+     "Dirig",
+     "nunca",
+     "Radio",
+     "Luz2",
+     "Não2",
+     "",
+     "",
+     "rua"
+    ],
+    [
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false
+    ],
+    []
+   ]
+  },
+  {
+   "texts": [
+    "Neon light on the window",
+    "Don’t stop the engine now",
+    "",
+    "We drive until the morning",
+    "and never look behind",
+    "Keep the radio on, keep the radio on",
+    "Neon light on the window",
+    "Don't stop the engine now",
+    "Oh oh oh",
+    "Último VERSO aqui",
+    "Straße"
+   ],
+   "trans": "x\ny",
+   "orig": "nada parecido\ncom coisa alguma",
+   "out": [
+    [
+     "",
+     "",
+     "",
+     "",
+     "",
+     "",
+     "",
+     "",
+     "",
+     "",
+     ""
+    ],
+    [
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false
+    ],
+    []
+   ]
+  },
+  {
+   "texts": [
+    "Neon light on the window",
+    "Don’t stop the engine now",
+    "",
+    "We drive until the morning",
+    "and never look behind",
+    "Keep the radio on, keep the radio on",
+    "Neon light on the window",
+    "Don't stop the engine now",
+    "Oh oh oh",
+    "Último VERSO aqui",
+    "Straße"
+   ],
+   "trans": "p\nq\nr",
+   "orig": "Oh oh oh oh\nUltimo verso\nNeon light in the windows",
+   "out": [
+    [
+     "r",
+     "",
+     "",
+     "",
+     "",
+     "",
+     "r",
+     "",
+     "p",
+     "q",
+     ""
+    ],
+    [
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     true,
+     true,
+     false
+    ],
+    []
+   ]
+  },
+  {
+   "texts": [
+    "Neon light on the window",
+    "Don’t stop the engine now",
+    "",
+    "We drive until the morning",
+    "and never look behind",
+    "Keep the radio on, keep the radio on",
+    "Neon light on the window",
+    "Don't stop the engine now",
+    "Oh oh oh",
+    "Último VERSO aqui",
+    "Straße"
+   ],
+   "trans": "só uma",
+   "orig": "Neon light on the window\nDon't stop",
+   "out": [
+    [
+     "só uma",
+     "",
+     "",
+     "",
+     "",
+     "",
+     "só uma",
+     "",
+     "",
+     "",
+     ""
+    ],
+    [
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false
+    ],
+    []
+   ]
+  }
+ ],
+ "grava": [
+  {
+   "doc": {
+    "rows": [
+     {
+      "t": 1.0,
+      "text": "Um",
+      "blank": false
+     },
+     {
+      "t": 2.0,
+      "text": "Dois",
+      "blank": false
+     },
+     {
+      "t": null,
+      "text": "Três",
+      "blank": true
+     },
+     {
+      "t": 4.0,
+      "text": "",
+      "blank": false
+     },
+     {
+      "t": 5.0,
+      "text": "Dois",
+      "blank": false
+     },
+     {
+      "t": 6.0,
+      "text": "Fim",
+      "blank": false
+     }
+    ],
+    "offset": 0.3,
+    "headers": [
+     [
+      "ar",
+      "A [x]"
+     ],
+     [
+      "ti",
+      "T"
+     ],
+     [
+      "re",
+      "LRCLIB"
+     ]
+    ],
+    "trans": {
+     "pt": {
+      "tr": [
+       "1",
+       "2",
+       "3",
+       "",
+       "2b",
+       "f"
+      ],
+      "check": [
+       false,
+       false,
+       false,
+       false,
+       false,
+       false
+      ],
+      "extra": []
+     }
+    }
+   },
+   "lrc": "[ar:A (x)]\n[ti:T]\n[re:Spotify 2 - editor]\n[offset:+300]\n\n[00:01.00]Um\n[00:02.00]Dois\n[00:04.00]\n[00:05.00]Dois\n[00:06.00]Fim\n",
+   "pt": "[ar:A (x)]\n[ti:T]\n[lang:pt]\n[re:Spotify 2 - tradução]\n[#:original 8e6d8d37126ef414]\n[offset:+300]\n\n[00:01.00]1\n[00:02.00]2\n[00:04.00]\n[00:05.00]2b\n[00:06.00]f\n"
+  },
+  {
+   "doc": {
+    "rows": [
+     {
+      "t": 3.456,
+      "text": "B",
+      "blank": false
+     },
+     {
+      "t": 1.115,
+      "text": "A",
+      "blank": true
+     }
+    ],
+    "offset": -0.1,
+    "headers": [
+     [
+      "ti",
+      "T"
+     ]
+    ],
+    "trans": {
+     "pt": {
+      "tr": [
+       "b",
+       ""
+      ],
+      "check": [
+       false,
+       false
+      ],
+      "extra": []
+     }
+    }
+   },
+   "lrc": "[ti:T]\n[re:Spotify 2 - editor]\n[offset:-100]\n\n[00:03.46]B\n\n[00:01.12]A\n",
+   "pt": "[ti:T]\n[lang:pt]\n[re:Spotify 2 - tradução]\n[#:original df8d16104912b6e1]\n[offset:-100]\n\n[00:01.12]\n[00:03.46]b\n"
+  },
+  {
+   "doc": {
+    "rows": [
+     {
+      "t": null,
+      "text": "A",
+      "blank": false
+     },
+     {
+      "t": null,
+      "text": "B",
+      "blank": true
+     }
+    ],
+    "offset": 0.5,
+    "headers": [
+     [
+      "ti",
+      "T"
+     ]
+    ],
+    "trans": {
+     "pt": {
+      "tr": [
+       "a",
+       "b"
+      ],
+      "check": [
+       false,
+       false
+      ],
+      "extra": []
+     }
+    }
+   },
+   "lrc": "[ti:T]\n[re:Spotify 2 - editor]\n\nA\n\nB\n",
+   "pt": "[ti:T]\n[lang:pt]\n[re:Spotify 2 - tradução]\n[#:original df8d16104912b6e1]\n\na\nb\n"
+  },
+  {
+   "doc": {
+    "rows": [
+     {
+      "t": 61.0,
+      "text": "A",
+      "blank": false
+     }
+    ],
+    "offset": 0,
+    "headers": [],
+    "trans": {
+     "pt": {
+      "tr": [
+       ""
+      ],
+      "check": [
+       false
+      ],
+      "extra": []
+     }
+    }
+   },
+   "lrc": "[re:Spotify 2 - editor]\n\n[01:01.00]A\n",
+   "pt": null
+  }
+ ]
+}
