@@ -6,6 +6,7 @@ import '../core/text.dart';
 import 'add_music.dart';
 import 'nav.dart';
 import 'settings.dart';
+import 'sync_sheet.dart';
 import 'widgets.dart';
 
 // Abas da tela principal: Início, Buscar e Biblioteca.
@@ -13,11 +14,9 @@ import 'widgets.dart';
 void openSettings(BuildContext context) =>
     Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
 
-/// Puxar a lista para baixo: atualiza do PC e procura músicas novas na pasta vigiada.
-Future<void> _refresh(BuildContext context) async {
-  await repo.refresh(playing: player.current.value?.id);
-  if (context.mounted) await scanFolder(context, quiet: true);
-}
+/// Puxar a lista para baixo: procura músicas novas na pasta do celular. (Com o PC, só o botão
+/// Sincronizar conversa.)
+Future<void> _refresh(BuildContext context) => scanFolder(context, quiet: true);
 
 class _TabTitle extends StatelessWidget {
   final String text;
@@ -73,21 +72,21 @@ class HomeTab extends StatelessWidget {
               onRefresh: () => _refresh(context),
               color: C.accent,
               child: ListView(padding: EdgeInsets.zero, children: [
-                const OfflineBanner(),
                 _TabTitle(_greeting, actions: [
+                  if (!repo.phoneOnly) const SyncButton(),
                   IconButton(
                     tooltip: 'Configurações',
                     icon: const Icon(Icons.settings_outlined),
                     onPressed: () => openSettings(context),
                   ),
                 ]),
-                if (!repo.hasData && repo.loading)
-                  const Padding(padding: EdgeInsets.all(48), child: Center(child: CircularProgressIndicator())),
-                if (!repo.hasData && !repo.loading)
+                if (!repo.hasData)
                   Padding(
                     padding: const EdgeInsets.all(32),
                     child: Text(
-                        repo.error ?? 'Nenhuma música ainda. Em Biblioteca, toque em + para adicionar as músicas do celular.',
+                        repo.phoneOnly
+                            ? 'Nenhuma música ainda. Em Biblioteca, toque em + para adicionar as músicas do celular.'
+                            : 'Nenhuma música ainda. Toque em Sincronizar, no topo, para copiar as do PC.',
                         textAlign: TextAlign.center,
                         style: const TextStyle(color: C.sub)),
                   ),
@@ -203,7 +202,6 @@ class _SearchTabState extends State<SearchTab> {
           body: SafeArea(
             bottom: false,
             child: Column(children: [
-              const OfflineBanner(),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
                 child: TextField(
@@ -323,7 +321,7 @@ class LibraryTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([repo, repo.cache]),
+      listenable: Listenable.merge([repo, repo.cache, repo.syncing]),
       builder: (context, _) {
         final fav = repo.favorites;
         Widget row(Playlist p) => ListRow(
@@ -339,15 +337,20 @@ class LibraryTab extends StatelessWidget {
               onRefresh: () => _refresh(context),
               color: C.accent,
               child: ListView(padding: EdgeInsets.zero, children: [
-                const OfflineBanner(),
                 const ImportBanner(),
                 _TabTitle('Sua biblioteca', actions: [
+                  if (!repo.phoneOnly) const SyncButton(),
                   IconButton(
                     tooltip: 'Adicionar músicas ou playlist',
                     icon: const Icon(Icons.add, size: 27),
                     onPressed: () => showAddMenu(context),
                   ),
                 ]),
+                if (!repo.phoneOnly)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: Text(syncNote(), style: const TextStyle(color: C.sub, fontSize: 13)),
+                  ),
                 ListRow(
                   cover: ListCover(trackIds: repo.library, library: true),
                   title: 'Todas as músicas',

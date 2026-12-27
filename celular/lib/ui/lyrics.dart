@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
@@ -121,13 +119,12 @@ class _Body extends StatefulWidget {
 
 class _BodyState extends State<_Body> {
   Lyrics? _lyr;
-  bool _loading = true;
 
   @override
   void initState() {
     super.initState();
     repo.addListener(_reload); // a letra pode ter sido trocada
-    _load();
+    _lyr = repo.cache.lyricsNow(_track);
   }
 
   @override
@@ -142,19 +139,6 @@ class _BodyState extends State<_Body> {
     if (!mounted) return;
     final now = repo.cache.lyricsNow(_track);
     if (now != null && !identical(now, _lyr) || (now == null && !_track.lyrics && _lyr != null)) setState(() => _lyr = now);
-    if (now == null && _track.lyrics && !_loading) _load();
-  }
-
-  Future<void> _load() async {
-    // a guardada no celular aparece na hora; a do PC atualiza por trás
-    _lyr = repo.cache.lyricsNow(_track);
-    _loading = _lyr == null && _track.lyrics;
-    final l = await repo.cache.lyrics(repo.online ? repo.api : null, _track);
-    if (!mounted) return;
-    setState(() {
-      _lyr = l ?? _lyr;
-      _loading = false;
-    });
   }
 
   @override
@@ -166,20 +150,16 @@ class _BodyState extends State<_Body> {
         builder: (context, _) => LyricsView(lyrics: l, language: pickLanguage(l), shift: repo.lyricsShift(widget.track.id)),
       );
     }
-    if (_loading) return const Center(child: Text('Carregando…', style: TextStyle(color: Colors.white70)));
-    final has = _track.lyrics; // tem no PC, mas não deu para ler
+    final has = _track.lyrics; // tem no PC, mas ainda não veio
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(28),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text(has ? 'Não foi possível carregar a letra.' : 'Esta música ainda não tem letra.',
+          Text(has ? 'A letra ainda não foi copiada do PC. Toque em Sincronizar.' : 'Esta música ainda não tem letra.',
               textAlign: TextAlign.center, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
           const SizedBox(height: 18),
           if (!has)
             FilledButton(onPressed: () => openLyricsSearch(context, _track), child: const Text('Buscar letra'))
-          else
-            FilledButton(
-                onPressed: () => setState(() => unawaited(_load())), child: const Text('Tentar de novo')),
         ]),
       ),
     );

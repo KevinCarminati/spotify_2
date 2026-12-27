@@ -6,7 +6,6 @@ import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 
-import 'cache.dart';
 import 'log.dart';
 import 'models.dart';
 import 'repo.dart';
@@ -287,17 +286,12 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     mediaItem.add(_item(t, null));
     unawaited(player.stop());
     _broadcast();
-    _loadCover(t, _loadGen);
+    _loadCover(t);
   }
 
   AudioSource _source(Track t) {
-    final cache = repo.cache;
-    if (cache.has(t)) return AudioSource.file(cache.audioFile(t).path);
-    final api = repo.api;
-    if (api == null) throw StateError('sem conexão');
-    // toca direto do PC; no modo automático a música é baixada à parte (Cache.keepPlayed).
-    // (O LockCachingAudioSource, que guarda enquanto toca, é experimental e travava ao avançar.)
-    return AudioSource.uri(api.audioUri(t.id), headers: api.headers);
+    if (!repo.cache.has(t)) throw StateError('a música não está no celular');
+    return AudioSource.file(repo.cache.audioFile(t).path);
   }
 
   Future<void> _load(bool play, Duration? at) async {
@@ -307,7 +301,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     current.value = t;
     mediaItem.add(_item(t, null));
     repo.cache.touch(t.id);
-    _loadCover(t, gen);
+    _loadCover(t);
     try {
       _loaded = true;
       _stopped = false;
@@ -320,28 +314,32 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
       _loaded = false;
       _pendingPos = Duration.zero;
       _broadcast();
-      errors.add(repo.online || repo.cache.has(t)
-          ? 'Não foi possível tocar "${t.label}".'
-          : 'Sem conexão com o PC: "${t.label}" não está baixada no celular.');
+      errors.add(repo.cache.has(t)
+          ? 'Não foi possível tocar “${t.label}”.'
+          : '“${t.label}” ainda não foi copiada para o celular.');
       return;
     }
     if (gen != _loadGen) return;
     if (play) unawaited(player.play());
     saveSession();
-    final api = repo.api;
-    // já busca a letra, para aparecer na hora ao abrir o player
-    if (t.lyrics) unawaited(repo.cache.lyrics(repo.online ? api : null, t));
     unawaited(repo.autoFindLyrics(t)); // só faz algo com a opção ligada e sem letra
-    if (repo.cache.mode == CacheMode.auto && api != null && !repo.cache.has(t)) {
-      repo.cache.keepPlayed(api, t);
-    }
   }
 
-  Future<void> _loadCover(Track t, int gen) async {
-    final f = await repo.cache.cover(repo.online ? repo.api : null, t);
-    if (gen == _loadGen && f != null && mediaItem.value?.id == t.id) {
-      mediaItem.add(mediaItem.value!.copyWith(artUri: f.uri));
-    }
+  void _loadCover(Track t) {
+    final f = repo.cache.cover(t);
+    if (f != null && mediaItem.value?.id == t.id) mediaItem.add(mediaItem.value!.copyWith(artUri: f.uri));
+  }
+
+  /// Depois de sincronizar: nomes e capas podem ter mudado.
+  void refresh() {
+    items = [for (final t in items) repo.tracks[t.id] ?? t];
+    final t = currentTrack;
+    if (t == null) return;
+    current.value = t;
+    final item = mediaItem.value;
+    if (item?.id == t.id) mediaItem.add(item!.copyWith(title: t.label, artist: t.artistLabel));
+    _loadCover(t);
+    changes.value++;
   }
 
   /// Anda [dir] posições, pulando as músicas que não dá para tocar agora.
@@ -369,7 +367,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
         return;
       }
     }
-    errors.add('Nenhuma música desta fila pode tocar agora (sem conexão com o PC).');
+    errors.add('Nenhuma música desta fila está no celular.');
   }
 
   void _onCompleted() {

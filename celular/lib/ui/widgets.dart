@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/gestures.dart';
@@ -81,61 +80,27 @@ class _ArtPainter extends CustomPainter {
 }
 
 /// Capa da música (guardada no celular depois da primeira vez).
-class CoverImage extends StatefulWidget {
+class CoverImage extends StatelessWidget {
   final Track? track;
   final double size;
   final double radius;
   const CoverImage({super.key, required this.track, this.size = 48, this.radius = 6});
 
   @override
-  State<CoverImage> createState() => _CoverImageState();
-}
-
-class _CoverImageState extends State<CoverImage> {
-  static final Map<String, File?> _mem = {}; // capas já procuradas nesta execução
-  File? _file;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  @override
-  void didUpdateWidget(CoverImage old) {
-    super.didUpdateWidget(old);
-    if (old.track?.id != widget.track?.id) _load();
-  }
-
-  void _load() {
-    final t = widget.track;
-    _file = null;
-    if (t == null || !t.cover) return;
-    if (_mem.containsKey(t.id)) {
-      _file = _mem[t.id];
-      if (_file != null || !repo.online) return;
-    }
-    repo.cache.cover(repo.online ? repo.api : null, t).then((f) {
-      if (f != null) _mem[t.id] = f;
-      if (mounted && widget.track?.id == t.id) setState(() => _file = f);
-    });
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final s = widget.size;
+    final file = track == null ? null : repo.cache.cover(track!);
     return ClipRRect(
-      borderRadius: BorderRadius.circular(widget.radius),
-      child: _file == null
-          ? _fallback(s)
-          : Image.file(_file!, width: s, height: s, fit: BoxFit.cover, gaplessPlayback: true,
-              cacheWidth: (s * MediaQuery.devicePixelRatioOf(context)).round(),
-              errorBuilder: (_, _, _) => _fallback(s)),
+      borderRadius: BorderRadius.circular(radius),
+      child: file == null
+          ? _fallback(size)
+          : Image.file(file, width: size, height: size, fit: BoxFit.cover, gaplessPlayback: true,
+              cacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).round(),
+              errorBuilder: (_, _, _) => _fallback(size)),
     );
   }
 
   Widget _fallback(double s) {
-    final id = widget.track?.id;
+    final id = track?.id;
     return Container(
       width: s,
       height: s,
@@ -203,8 +168,9 @@ class _TintState extends State<Tint> {
     final t = widget.track;
     _color = _mem[t.id] ?? toneOf(t.id);
     if (_mem.containsKey(t.id) || !t.cover) return;
-    repo.cache.cover(repo.online ? repo.api : null, t).then((f) async {
-      final c = f == null ? null : await coverTint(f);
+    final file = repo.cache.cover(t);
+    if (file == null) return;
+    coverTint(file).then((c) {
       if (c == null) return;
       _mem[t.id] = c;
       if (mounted && widget.track.id == t.id) setState(() => _color = c);
@@ -349,7 +315,7 @@ class TrackTile extends StatelessWidget {
                         ? 'O arquivo desta música não está mais no celular (saiu da pasta de músicas?).'
                         : track.missing
                             ? 'O arquivo desta música não foi encontrado no PC.'
-                            : 'Sem conexão com o PC e esta música não está baixada.'),
+                            : 'Esta música ainda não foi copiada para o celular. Toque em Sincronizar.'),
             onLongPress: selectable && trailing == null ? () => select(track.id, inList: inList) : null,
             child: Padding(
               padding: EdgeInsets.fromLTRB(16, 7, trailing == null && sel == null ? 4 : 12, 7),
@@ -519,56 +485,6 @@ Future<T?> choose<T>(BuildContext context, String title, List<(T, String)> optio
               onTap: () => Navigator.pop(c, v),
             ),
         ]);
-
-/// Faixa fechada pelo X: fica escondida até o app ser aberto de novo (só na memória).
-final ValueNotifier<bool> offlineBannerClosed = ValueNotifier(false);
-
-/// Faixa avisando que o app está sem conexão com o PC.
-class OfflineBanner extends StatelessWidget {
-  const OfflineBanner({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: Listenable.merge([repo, offlineBannerClosed]),
-      builder: (context, _) {
-        if (repo.online || !repo.connected || offlineBannerClosed.value) {
-          return const SizedBox.shrink();
-        }
-        return Material(
-          color: const Color(0xFF241C3D),
-          child: InkWell(
-            onTap: repo.loading ? null : () => repo.refresh(playing: player.current.value?.id),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              child: Row(children: [
-                const Icon(Icons.cloud_off, size: 18, color: C.accent),
-                const SizedBox(width: 10),
-                const Expanded(
-                  child: Text('Sem conexão com o PC: só as músicas baixadas tocam.',
-                      style: TextStyle(fontSize: 13, color: Color(0xFFDDD0FF))),
-                ),
-                if (repo.loading)
-                  const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                else
-                  const Text('Tentar', style: TextStyle(fontWeight: FontWeight.w600, color: C.accent)),
-                const SizedBox(width: 4),
-                IconButton(
-                  icon: const Icon(Icons.close, size: 18, color: Color(0xFFDDD0FF)),
-                  tooltip: 'Fechar o aviso',
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                  onPressed: () => offlineBannerClosed.value = true,
-                ),
-              ]),
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
 
 /// Botão redondo de tocar.
 class PlayCircle extends StatelessWidget {

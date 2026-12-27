@@ -9,7 +9,6 @@ environment:
 dependencies:
   audio_service: ^0.18.19
   audio_session: ^0.2.4
-  connectivity_plus: ^7.3.2
   crypto: ^3.0.8
   file_picker: ^13.4.1
   flutter:

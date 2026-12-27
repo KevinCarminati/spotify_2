@@ -73,14 +73,14 @@ void main() {
   test('ordem feita no celular não é mudança para o PC', () async {
     var r = await open();
     await r.setOrder('p', 'edcba'.split(''));
-    expect((ids(r, 'p'), r.pendingChanges, r.hasPending), ('edcba', 0, false));
+    expect((ids(r, 'p'), r.pending), ('edcba', 0));
     await r.addToPlaylist('p', ['f']); // música nova: no fim
     await r.removeFromPlaylist('p', ['c']);
     expect(ids(r, 'p'), 'edbaf');
     r = await open(fresh: false);
     expect((ids(r, 'p'), r.hasOwnOrder('p')), ('edbaf', true));
     await r.usePcOrder('p');
-    expect((ids(r, 'p'), r.pendingChanges), ('abdef', 2));
+    expect((ids(r, 'p'), r.pending), ('abdef', 2));
   });
 
   test('desfazer tirar e excluir', () async {
@@ -88,7 +88,7 @@ void main() {
     var undo = await r.removeFromPlaylist('p', ['b', 'd']);
     expect(ids(r, 'p'), 'ace');
     await undo();
-    expect((ids(r, 'p'), r.pendingChanges), ('abcde', 0));
+    expect((ids(r, 'p'), r.pending), ('abcde', 0));
     undo = await r.deletePlaylist('p');
     expect(r.playlist('p'), isNull);
     r.local.changes = []; // já foi enviada ao PC
@@ -112,7 +112,7 @@ void main() {
   test('nome corrigido vale nas listas, na busca do artista e ao reabrir', () async {
     var r = await open();
     await r.renameTrack('a', 'Juice WRLD', 'Certo');
-    expect((r.tracks['a']!.title, r.waitingNewSync), ('Certo', 1));
+    expect((r.tracks['a']!.title, r.pending), ('Certo', 1));
     expect(r.songsOf('future').join(), 'bcdef');
     expect(r.songsOf('juice wrld').join(), 'abcdef');
     r = await open(fresh: false);
@@ -124,8 +124,7 @@ void main() {
     String text() => r.cache.lyricsNow(r.tracks['a']!)!.lines.first.text;
     expect(text(), 'do pc');
     var undo = await r.saveFoundLyrics(r.tracks['a']!, '[00:02.00]nova');
-    expect((text(), r.lyricsReplaced('a'), r.pendingLyrics, r.hasPending), ('nova', true, 0, false),
-        reason: 'espera a sincronização nova, porque o servidor atual não troca letra');
+    expect((text(), r.lyricsReplaced('a'), r.pending), ('nova', true, 1));
     await r.setLyricsShift('a', 0.5);
     undo = await r.saveFoundLyrics(r.tracks['a']!, '[00:02.00]outra');
     expect((text(), r.lyricsShift('a')), ('outra', 0.0), reason: 'o ajuste era da letra antiga');
@@ -136,7 +135,7 @@ void main() {
     await r.usePcLyrics('a');
     expect((text(), r.lyricsReplaced('a')), ('do pc', false));
     await r.saveFoundLyrics(r.tracks['b']!, '[00:02.00]primeira'); // não tinha: vai para o PC normalmente
-    expect((r.lyricsReplaced('b'), r.pendingLyrics), (false, 1));
+    expect((r.lyricsReplaced('b'), r.pending), (false, 1));
   });
 
   test('fila: tocar a seguir, tirar, mover, apagar e timer', () async {

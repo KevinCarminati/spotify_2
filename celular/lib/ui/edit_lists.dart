@@ -7,8 +7,8 @@ import 'lyrics_search.dart';
 import 'nav.dart';
 import 'widgets.dart';
 
-// Mudar playlists, favoritas e músicas. Com o PC conectado, as mudanças ficam guardadas no
-// celular (aplicadas por cima do PC) e vão para o PC na sincronização (Repo.sync).
+// Mudar playlists, favoritas e músicas. As mudanças ficam guardadas no celular (aplicadas por cima
+// do que veio do PC) e vão para o PC quando o usuário sincroniza (Repo.sync).
 
 /// Pede um nome (nova playlist ou renomear). null se cancelar ou deixar vazio.
 Future<String?> askName(BuildContext context, {required String title, String initial = '', String ok = 'Salvar'}) async {
@@ -211,7 +211,7 @@ Future<bool> eraseTracks(BuildContext context, List<Track> list) async {
         phone
             ? 'Não dá para desfazer.'
             : 'No PC, ${one ? 'o arquivo e a letra vão' : 'os arquivos e as letras vão'} para a Lixeira do Windows. '
-                'Sem conexão agora, ${one ? 'ela some daqui já e é apagada' : 'elas somem daqui já e são apagadas'} no PC quando sincronizar.',
+                'Aqui, ${one ? 'some' : 'somem'} agora; lá, quando você sincronizar.',
       ].join('\n\n')),
       actions: [
         TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),

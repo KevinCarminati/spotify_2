@@ -228,7 +228,7 @@ class _Preview extends StatelessWidget {
                   child: Text(
                       repo.phoneOnly
                           ? 'Esta letra toma o lugar da atual.'
-                          : 'Esta letra toma o lugar da atual neste celular, inclusive se você editou a outra à mão no PC. Dá para voltar.',
+                          : 'Esta letra toma o lugar da atual aqui e, ao sincronizar, no PC, inclusive se você a editou à mão. Lá, a antiga vai para a Lixeira.',
                       textAlign: TextAlign.center,
                       style: const TextStyle(color: C.sub, fontSize: 13)),
                 ),

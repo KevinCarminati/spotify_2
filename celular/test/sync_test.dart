@@ -1,43 +1,85 @@
-// Etapas 2 e 3: letra achada no celular e sincronização com o PC, contra o servidor Python
-// de verdade (perfil de teste em _testes/perfil_sync_dart, preparado por
-// _testes/sync_dart_prep.py, porta 8797 em 127.0.0.1). Rodar em celular/: flutter test
+// Letra no formato LRC, busca no LRCLIB e a sincronização de ponta a ponta: este código do celular
+// contra o app do PC de verdade, só em 127.0.0.1. O app precisa estar compilado para testes:
+//   em desktop/: npx tauri build --no-bundle --features tauri/custom-protocol,inspecao
+// Sem ele, a parte da sincronização é pulada. Rodar em celular/: flutter test test/sync_test.dart
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
-import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:spotify2_celular/core/api.dart';
+import 'package:spotify2_celular/core/cache.dart';
 import 'package:spotify2_celular/core/importer.dart';
+import 'package:spotify2_celular/core/link.dart';
 import 'package:spotify2_celular/core/lrclib.dart';
 import 'package:spotify2_celular/core/repo.dart';
 
-class FakePaths extends PathProviderPlatform with MockPlatformInterfaceMixin {
-  final String dir;
-  FakePaths(this.dir);
-  @override
-  Future<String?> getApplicationSupportPath() async => dir;
-}
+import 'fakes.dart';
 
-const python = '../.venv/Scripts/python.exe';
-const port = 8797;
+const exe = '../desktop/src-tauri/target/release/app-desktop.exe';
+final profile = Directory('../_testes/perfil_par').absolute.path;
 
-/// Ambiente do "PC" de teste (perfil próprio; apagar não usa a Lixeira de verdade).
-Map<String, String> pcEnv(Map<String, dynamic> pc) =>
-    {'USERPROFILE': pc['profile'] as String, 'HOME': pc['profile'] as String, 'SPOTIFY2_SEM_LIXEIRA': '1'};
+/// O app do PC aberto, controlado pela ponte de testes.
+class Desk {
+  final Process process;
+  final Socket socket;
+  final _wait = <int, Completer<dynamic>>{};
+  var _n = 0;
+  Desk._(this.process, this.socket) {
+    socket.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter()).listen((l) {
+      final j = jsonDecode(l) as Map;
+      _wait.remove(j['id'])?.complete(j['result']);
+    }, onError: (_) {});
+  }
 
-/// Roda Python no "PC" de teste (como o app do PC faria).
-Future<void> onPc(Map<String, dynamic> pc, String code) async {
-  final r = await Process.run(python, ['-c', 'import sys; sys.path.insert(0, ".")\n$code'],
-      workingDirectory: '..', environment: pcEnv(pc));
-  expect(r.exitCode, 0, reason: r.stderr.toString());
-}
+  static Future<Desk> open() async {
+    final p = await Process.start(exe, [],
+        environment: {'USERPROFILE': profile, 'SPOTIFY2_SEM_LIXEIRA': '1', 'SINCRONIZAR_LOCAL': '1'});
+    unawaited(p.stdout.drain<void>());
+    unawaited(p.stderr.drain<void>());
+    for (var i = 0; i < 100; i++) {
+      try {
+        final d = Desk._(p, await Socket.connect('127.0.0.1', 9333));
+        while (await d.js("!!document.querySelector('.sync')") != true) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+        return d;
+      } catch (_) {
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      }
+    }
+    throw StateError('o app do PC não abriu');
+  }
 
-Future<void> waitSync(Repo r) async {
-  for (var i = 0; i < 150 && (r.syncBusy || r.loading); i++) {
-    await Future<void>.delayed(const Duration(milliseconds: 200));
+  Future<dynamic> js(String code) async {
+    final c = _wait[++_n] = Completer<dynamic>();
+    socket.write('${jsonEncode({'id': _n, 'method': 'Runtime.evaluate', 'params': {'expression': code, 'awaitPromise': true, 'returnByValue': true}})}\n');
+    final r = await c.future as Map;
+    if (r['exceptionDetails'] != null) throw StateError(jsonEncode(r['exceptionDetails']));
+    return (r['result'] as Map)['value'];
+  }
+
+  Future<dynamic> call(String cmd, [Object args = const {}]) => js('window.__TAURI_INTERNALS__.invoke(${jsonEncode(cmd)}, ${jsonEncode(args)})');
+
+  /// "Um|Dois" de uma playlist, ou da biblioteca (null).
+  Future<List<String>> songs([String? list]) async {
+    final s = await call('load') as Map;
+    final names = {for (final t in s['tracks'] as List) t['id']: t['title'] as String};
+    final ids = list == null ? s['order'] as List : ((s['playlists'] as List).firstWhere((p) => p['name'] == list, orElse: () => {'tracks': []})['tracks'] as List);
+    return [for (final id in ids) names[id] ?? '?'];
+  }
+
+  Future<List<String>> lists() async => [for (final p in (await call('load') as Map)['playlists'] as List) p['name'] as String];
+  Future<String> listId(String name) async => ((await call('load') as Map)['playlists'] as List).firstWhere((p) => p['name'] == name)['id'] as String;
+  Future<PairCode> qr() async => PairCode.parse((await call('link_pair') as Map)['text'] as String)!;
+  Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 2600)); // o PC relê a cada 2 s
+
+  Future<void> close() async {
+    socket.destroy();
+    process.kill();
+    await process.exitCode;
   }
 }
 
@@ -79,184 +121,222 @@ void main() {
         '[ar:ANA]\n[ti:Cancao]\n[al:Disco]\n[length:03:01]\n[re:Spotify 2 - LRCLIB]\n\n[00:01.00]a\n');
   });
 
-  test('só conecta a endereços do Tailscale', () async {
-    expect(await Api.isTailscaleAddress('100.74.160.72:8765'), isTrue);
-    expect(await Api.isTailscaleAddress('http://100.127.0.1:8765'), isTrue);
-    expect(await Api.isTailscaleAddress('http://127.0.0.1:8797'), isTrue);
-    expect(await Api.isTailscaleAddress('http://100.128.0.1:8765'), isFalse);
-    expect(await Api.isTailscaleAddress('http://192.168.0.10:8765'), isFalse);
-    expect(await Api.isTailscaleAddress('http://8.8.8.8'), isFalse);
-    expect(await Api.isTailscaleAddress('http://exemplo.invalid'), isFalse);
-    expect(await Api.isTailscaleAddress(''), isFalse);
+  test('QR code do PC', () {
+    final f = 'a' * 64, c = 'b' * 32;
+    final q = PairCode.parse('spotify2://parear?v=1&h=192.168.0.5,10.0.0.2&p=50000&f=$f&c=$c')!;
+    expect((q.hosts.join(','), q.port, q.print, q.code), ('192.168.0.5,10.0.0.2', 50000, f, c));
+    for (final bad in [
+      'https://exemplo.com', 'spotify2://conectar?url=http://100.1.2.3&token=x', 'spotify2://parear?h=192.168.0.5&p=0&f=$f&c=$c',
+      'spotify2://parear?h=exemplo.com&p=5&f=$f&c=$c', 'spotify2://parear?h=1.2.3.4&p=5&f=zz&c=$c', '',
+    ]) {
+      expect(PairCode.parse(bad), isNull, reason: bad);
+    }
+    const l = PcLink(name: 'PC', hosts: ['1.1.1.1', '2.2.2.2'], port: 5, print: 'x', cert: 'c', key: 'k');
+    expect(PcLink.decode(l.at('2.2.2.2').encode())!.hosts, ['2.2.2.2', '1.1.1.1']);
+    expect((PcLink.decode(null), PcLink.decode('{'), PcLink.decode('{"name":1}')), (null, null, null));
   });
 
-  group('com o servidor do PC', () {
-    late Map<String, dynamic> pc;
-    late Process server;
-    late Directory app;
-    late Api check;
+  group('com o app do PC', () {
+    late Desk pc;
+    late Directory dir;
+    late Repo r;
+    String on(String list) => [for (final t in r.resolve(r.playlists.firstWhere((p) => p.label == list).tracks)) t.title].join('|');
+    File phoneFile(String title) => r.cache.audioFile(r.tracks.values.firstWhere((t) => t.title == title));
+    bool file(String name) => File('$profile/musicas/$name').existsSync();
+
+    /// Sincroniza; se houver a pergunta, mantém o que [keep] escolher.
+    Future<List<String>> sync([bool Function(Deletion d)? keep]) async {
+      final asked = <String>[];
+      void listen() {
+        if (r.syncing.phase != SyncPhase.asking) return;
+        asked.addAll([for (final d in r.syncing.deletions) '${d.here ? 'celular' : 'pc'}:${d.name}']);
+        r.syncing.answer({for (final d in r.syncing.deletions) if (keep?.call(d) ?? false) d});
+      }
+
+      r.syncing.addListener(listen);
+      await r.sync();
+      r.syncing.removeListener(listen);
+      return asked..sort();
+    }
+
+    Future<Repo> phone({Map<String, String> secret = const {}, Map<String, Object> prefs = const {}}) async {
+      FlutterSecureStorage.setMockInitialValues({...secret});
+      SharedPreferences.setMockInitialValues({...prefs});
+      dir = await Directory('$profile/app_${DateTime.now().microsecondsSinceEpoch}').create();
+      PathProviderPlatform.instance = FakePaths(dir.path);
+      return r = await Repo.open();
+    }
 
     setUpAll(() async {
-      final prep = await Process.run(python, ['../_testes/sync_dart_prep.py']);
+      final prep = await Process.run('../.venv/Scripts/python.exe', ['_testes/sincronizar_prep.py'], workingDirectory: '..');
       expect(prep.exitCode, 0, reason: prep.stderr.toString());
-      pc = jsonDecode(prep.stdout.toString().trim().split('\n').last) as Map<String, dynamic>;
-      server = await Process.start(
-          python, ['organizador_musicas.py', '--servidor', '--host', '127.0.0.1', '--port', '$port'],
-          workingDirectory: '..', environment: pcEnv(pc));
-      check = Api('http://127.0.0.1:$port', pc['token'] as String);
-      for (var i = 0; i < 80; i++) {
-        try {
-          await check.getJson('/api/info');
-          break;
-        } catch (_) {
-          await Future<void>.delayed(const Duration(milliseconds: 250));
-        }
-      }
-      app = await Directory('${pc['profile']}/app').create();
-      PathProviderPlatform.instance = FakePaths(app.path);
-      durationOf = (_) async => 180.0;
+      durationOf = (_) async => 10.0;
+      pc = await Desk.open();
     });
-
     tearDownAll(() async {
-      check.close();
-      server.kill();
-      await server.exitCode;
+      await pc.close(); // o perfil é refeito do zero na próxima vez
     });
 
-    test('só celular → conectar: músicas, playlists, curtidas e letra vão para o PC', () async {
-      FlutterSecureStorage.setMockInitialValues({});
-      SharedPreferences.setMockInitialValues({'sync.wifi': false});
-      final repo = await Repo.open();
-      await repo.startPhoneOnly();
-      final files = [
-        for (final n in ['Mesma - Do PC.mp3', 'Artista Novo - Só no celular.mp3'])
-          (n, () => File('${pc['phone']}/$n').openRead())
-      ];
-      final (res, ids) = await repo.addFiles(files);
-      expect(res.added, 2);
-      final same = ids[0], fresh = ids[1];
-      final pl = await repo.createPlaylist('Minha');
-      await repo.addToPlaylist(pl, ids);
-      await repo.toggleFavorite(fresh);
-      await repo.saveFoundLyrics(repo.tracks[fresh]!, '[ar:Artista Novo]\n[re:Spotify 2 - LRCLIB]\n\n[00:01.00]Oi\n');
-      expect(repo.tracks[fresh]!.lyrics, isTrue);
-      expect(repo.cache.lyricsNow(repo.tracks[fresh]!)!.lines.single.text, 'Oi');
-      expect(repo.pendingLyrics, 1);
-
-      final err = await repo.connect(Connection('http://127.0.0.1:$port', pc['token'] as String));
-      expect(err, isNull);
-      expect(repo.phoneOnly, isFalse);
-      await waitSync(repo);
-      expect(repo.syncNote, isNull);
-      expect(repo.hasPending, isFalse);
-
-      // a igual ao PC ficou com o ID do PC (arquivo renomeado em minhas/); a nova foi enviada
-      final pcTracks = (await check.getJson('/api/tracks'))['tracks'] as List;
-      final pcIds = {for (final t in pcTracks) t['id'] as String: t};
-      expect(pcIds.containsKey(same), isFalse);
-      final sameNow = repo.local.uploaded.firstWhere((id) => id != fresh);
-      expect(pcIds.containsKey(sameNow), isTrue);
-      expect(File('${app.path}/minhas/$sameNow.mp3').existsSync(), isTrue);
-      expect(File('${app.path}/minhas/$same.mp3').existsSync(), isFalse);
-      expect(pcIds[fresh]!['title'], 'Só no celular');
-      expect(pcIds[fresh]!['lyrics'], isTrue);
-      expect(File('${pc['lib']}/Artista Novo - Só no celular.mp3').existsSync(), isTrue);
-      expect(File('${pc['lib']}/Artista Novo - Só no celular.lrc').readAsStringSync(), contains('[00:01.00]Oi'));
-      // a letra do celular virou letra comum do cache
-      expect(repo.cache.phoneLyricsFile(fresh).existsSync(), isFalse);
-      expect(repo.cache.lyricsNow(repo.tracks[fresh]!)!.lines.single.text, 'Oi');
-
-      final pls = {for (final p in (await check.getJson('/api/playlists'))['playlists'] as List) p['name']: p};
-      expect(pls['Minha']['id'], pl);
-      expect(pls['Minha']['tracks'], [sameNow, fresh]);
-      expect(pls['Favoritas']['tracks'], [fresh]);
-      expect(pls.containsKey('Do PC'), isTrue);
-      // e o celular agora vê o PC + o que era dele
-      expect(repo.playlists.map((p) => p.label), containsAll(['Do PC', 'Minha', 'Favoritas']));
-      expect(repo.playlist(pl)!.tracks, [sameNow, fresh]);
-      expect(repo.library, containsAll([sameNow, fresh]));
-      expect(repo.library.toSet().length, repo.library.length); // sem repetir
-
-      // mudança feita conectado vai sozinha (depois de 2 s)
-      await repo.removeFromPlaylist(pl, [sameNow]);
-      expect(repo.pendingChanges, 1);
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      await waitSync(repo);
-      expect(repo.pendingChanges, 0);
-      final pls2 = {for (final p in (await check.getJson('/api/playlists'))['playlists'] as List) p['name']: p};
-      expect(pls2['Minha']['tracks'], [fresh]);
-
-      // reabrir o app: nada para enviar, tudo igual
-      // a senha fica no cofre, não nas preferências
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('pc.token'), isNull);
-      expect(await const FlutterSecureStorage().read(key: 'pc.token'), pc['token']);
-      final again = await Repo.open();
-      expect(again.connected, isTrue);
-      expect(again.hasPending, isFalse);
-      expect(again.playlist(pl)!.tracks, [fresh]);
-      expect(again.tracks[fresh]!.own, isTrue);
-
-      // ---- (b) música do celular apagada no PC (pelo Explorer): volta para o PC
-      final lib = pc['lib'] as String;
-      final freshPc = File('$lib/Artista Novo - Só no celular.mp3');
-      freshPc.deleteSync();
-      File('$lib/Artista Novo - Só no celular.lrc').deleteSync();
-      await onPc(pc, 'from spotify2.biblioteca import Biblioteca; Biblioteca().relocate_missing()');
-      await repo.refresh();
-      await waitSync(repo);
-      expect(freshPc.existsSync(), isTrue, reason: 'reenviada com o mesmo nome');
-      expect(repo.local.uploaded.contains(fresh), isTrue);
-      var pcNow = {for (final t in (await check.getJson('/api/tracks'))['tracks'] as List) t['id']: t};
-      expect(pcNow[fresh]!['gone'], isFalse);
-      expect(pcNow[fresh]!['missing'], isFalse);
-
-      // ---- (a) música do PC guardada no celular e apagada no PC: fica no celular e volta
-      final onlyPc = repo.library.firstWhere((id) => id != fresh && id != sameNow);
-      final t0 = repo.tracks[onlyPc]!;
-      await repo.api!.download(repo.api!.audioUri(onlyPc), repo.cache.cacheFile(t0));
-      final pcFile = File((await Process.run(python, ['-c',
-              'import sys; sys.path.insert(0, "."); from spotify2.biblioteca import Biblioteca; print(Biblioteca().path_of("$onlyPc"))'],
-              workingDirectory: '..', environment: pcEnv(pc)))
-          .stdout
-          .toString()
-          .trim());
-      pcFile.deleteSync();
-      await onPc(pc, 'from spotify2.biblioteca import Biblioteca; Biblioteca().relocate_missing()');
-      await repo.refresh();
-      await waitSync(repo);
-      expect(repo.local.tracks[onlyPc]?.own, isTrue, reason: 'virou música do celular');
-      expect(repo.cache.ownFile(repo.local.tracks[onlyPc]!).existsSync(), isTrue);
-      expect(repo.local.uploaded.contains(onlyPc), isTrue);
-      pcNow = {for (final t in (await check.getJson('/api/tracks'))['tracks'] as List) t['id']: t};
-      expect(pcNow[onlyPc]!['missing'], isFalse, reason: 'voltou para o PC com o mesmo ID');
-      final doPc = ((await check.getJson('/api/playlists'))['playlists'] as List).firstWhere((p) => p['name'] == 'Do PC');
-      expect(doPc['tracks'], contains(onlyPc));
-
-      // ---- apagar dos dois lados pelo celular
-      final freshTrack = repo.tracks[fresh]!;
-      expect(await repo.eraseEverywhere(freshTrack), isTrue);
-      expect(repo.tracks.containsKey(fresh), isFalse);
-      expect(repo.cache.ownFile(freshTrack).existsSync(), isFalse);
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      await waitSync(repo);
-      expect(repo.local.pendingErase, isEmpty);
-      expect(freshPc.existsSync(), isFalse, reason: 'apagada no PC');
-      final after = await check.getJson('/api/tracks');
-      expect(after['erased'], contains(fresh));
-      expect(repo.tracks.containsKey(fresh), isFalse);
-      expect(repo.playlist(pl)!.tracks, isNot(contains(fresh)));
-
-      // ---- apagar dos dois lados pelo PC: o celular apaga a cópia dele
-      final sameFile = repo.cache.ownFile(repo.local.tracks[sameNow]!);
-      expect(sameFile.existsSync(), isTrue);
-      await onPc(pc, 'from spotify2.biblioteca import Biblioteca; Biblioteca().erase_track("$sameNow")');
-      await repo.refresh();
-      await waitSync(repo);
-      expect(repo.tracks.containsKey(sameNow), isFalse);
-      expect(repo.local.tracks.containsKey(sameNow), isFalse);
-      expect(sameFile.existsSync(), isFalse);
-      expect(repo.hasPending, isFalse);
+    test('primeira vez: vai tudo dos dois lados, sem repetir', () async {
+      await phone();
+      await r.startPhoneOnly();
+      Stream<List<int>> Function() read(String n) => () => File('$profile/celular/$n').openRead();
+      final (_, ids) = await r.addFiles([('Nome diferente.mp3', read('Nome diferente.mp3')), ('Novo - Do celular.flac', read('Novo - Do celular.flac'))]);
+      final mine = await r.createPlaylist('Minha');
+      await r.addToPlaylist(mine, ids);
+      await r.toggleFavorite(ids.last);
+      await r.saveFoundLyrics(r.tracks[ids.last]!, '[00:01.00]Achada no celular');
+      expect(await r.pair(PairCode(['127.0.0.1'], 1, 'a' * 64, 'b' * 32), 'x'), contains('não encontrado'));
+      expect(await r.pair(await pc.qr(), 'Celular'), isNull);
+      expect((r.connected, r.phoneOnly), (true, false));
+      await sync();
+      expect((r.syncing.phase, r.syncing.error), (SyncPhase.done, null));
+      expect(r.syncing.summary, containsAll(['6 músicas novas no celular', '1 música nova no PC']));
+      expect((r.library.length, r.pending), (8, 0));
+      expect(r.everySong.every(r.playable), isTrue);
+      expect(phoneFile('Um').readAsBytesSync(), File('$profile/musicas/0001 - A - Um.mp3').readAsBytesSync());
+      expect(r.cache.lyricsNow(r.tracks.values.firstWhere((t) => t.title == 'Um'))!.translations['pt']!.lines, ['Traducao']);
+      expect(r.cache.cover(r.tracks.values.firstWhere((t) => t.title == 'Dois')), isNotNull);
+      expect(on('Minha'), 'Tres|Do celular', reason: 'a que o PC já tinha usa os dados dele');
+      expect(on('Favoritas'), 'Dois|Do celular');
+      await pc.settle();
+      expect(await pc.songs('Minha'), ['Tres', 'Do celular']);
+      expect((file('Novo - Do celular.flac'), file('Novo - Do celular.lrc'), file('Nome diferente.mp3')), (true, true, false));
+      expect((await pc.call('link_info') as Map)['pending'], 0);
     });
-  });
+
+    test('sem mudanças, não faz nada; reabrir mantém tudo', () async {
+      await sync();
+      expect(r.syncing.summary, ['Já estava tudo em dia.']);
+      r = await Repo.open();
+      expect((r.connected, r.library.length, on('Do PC')), (true, 8, 'Um|Dois|Tres|Quatro'));
+      await sync();
+      expect(r.syncing.summary, ['Já estava tudo em dia.']);
+    });
+
+    test('mudanças dos dois lados se juntam', () async {
+      String id(String t) => r.tracks.values.firstWhere((x) => x.title == t).id;
+      final list = r.playlists.firstWhere((p) => p.label == 'Do PC').id;
+      await r.renameTrack(id('Um'), 'A', 'Um certo');
+      await r.saveFoundLyrics(r.tracks[id('Um certo')]!, '[00:02.00]Trocada');
+      await r.removeFromPlaylist(list, [id('Dois')]);
+      await r.setOrder(list, [id('Quatro'), id('Tres'), id('Um certo')]);
+      await pc.call('edit', {'edit': {'op': 'add', 'list': list, 'tracks': [id('Seis')]}});
+      await pc.call('edit', {'edit': {'op': 'create', 'name': 'Nova no PC', 'tracks': [id('Sete')]}});
+      expect(await sync(), isEmpty);
+      expect(r.syncing.summary, containsAll(['1 nome corrigido no PC', '1 letra atualizada']));
+      expect((on('Do PC'), on('Nova no PC'), r.pending), ('Quatro|Tres|Um certo|Seis', 'Sete', 0));
+      expect(r.cache.lyricsNow(r.tracks[id('Um certo')]!)!.lines.first.text, 'Trocada');
+      await pc.settle();
+      expect(await pc.songs('Do PC'), ['Um certo', 'Tres', 'Quatro', 'Seis'], reason: 'a ordem do celular não vai para o PC');
+      expect((file('0001 - A - Um certo.mp3'), file('0001 - A - Um.mp3')), (true, false));
+      expect(File('$profile/musicas/0001 - A - Um certo.lrc').readAsStringSync(), contains('Trocada'));
+      File('$profile/musicas/0001 - A - Um certo.lrc').writeAsStringSync('[00:03.00]Mudada no PC');
+      await sync();
+      expect(r.cache.lyricsNow(r.tracks[id('Um certo')]!)!.lines.first.text, 'Mudada no PC');
+    });
+
+    test('pergunta antes de apagar, e o que for mantido volta', () async {
+      String id(String t) => r.tracks.values.firstWhere((x) => x.title == t).id;
+      final (tres, quatro, cinco, seis) = (id('Tres'), id('Quatro'), id('Cinco'), id('Seis'));
+      final outra = await pc.listId('Outra'), nova = await pc.listId('Nova no PC'), minha = await pc.listId('Minha');
+      await r.eraseEverywhere(r.tracks[quatro]!);
+      await r.eraseEverywhere(r.tracks[cinco]!);
+      await r.deletePlaylist(nova);
+      await pc.call('erase', {'ids': [tres, seis]});
+      await pc.call('edit', {'edit': {'op': 'delete', 'list': outra}});
+      await pc.call('edit', {'edit': {'op': 'delete', 'list': minha}});
+      await pc.settle();
+      // desistir da pergunta não apaga nada
+      void quit() => r.syncing.phase == SyncPhase.asking ? r.syncing.answer(null) : null;
+      r.syncing.addListener(quit);
+      await r.sync();
+      r.syncing.removeListener(quit);
+      expect((r.syncing.phase, r.tracks[tres] != null, file('0004 - B - Quatro.mp3')), (SyncPhase.idle, true, true));
+
+      final asked = await sync((d) => {'Tres — B', 'Cinco — C', 'Minha', 'Nova no PC'}.contains(d.name));
+      expect(asked, ['celular:Minha', 'celular:Outra', 'celular:Seis — C', 'celular:Tres — B', 'pc:Cinco — C', 'pc:Nova no PC', 'pc:Quatro — B']);
+      expect(r.syncing.phase, SyncPhase.done, reason: '${r.syncing.error}');
+      expect(r.syncing.summary, containsAll(['3 itens apagados', '4 itens mantidos']));
+      await pc.settle();
+      expect((await pc.songs()).toSet(), {'Um certo', 'Dois', 'Tres', 'Cinco', 'Sete', 'Do celular'});
+      expect((await pc.lists()).toSet(), {'Favoritas', 'Do PC', 'Minha', 'Nova no PC'});
+      expect((await pc.songs('Minha')).toSet(), {'Tres', 'Do celular'});
+      expect((await pc.songs('Do PC')).toSet(), {'Um certo', 'Tres'});
+      expect(r.everySong.map((t) => t.title).toSet(), {'Um certo', 'Dois', 'Tres', 'Cinco', 'Sete', 'Do celular'});
+      expect(r.everySong.every(r.playable), isTrue);
+      expect((r.tracks[tres]!.id, r.tracks[seis], r.tracks[quatro]), (tres, null, null));
+      expect(await sync(), isEmpty, reason: 'não pergunta de novo');
+      expect(r.syncing.summary, ['Já estava tudo em dia.']);
+    });
+
+    test('cópia que parou no meio continua; cancelar não estraga', () async {
+      final t = r.tracks.values.firstWhere((x) => x.title == 'Sete');
+      final f = r.cache.cacheFile(t), data = f.readAsBytesSync();
+      f.deleteSync();
+      File('${f.path}.dl').writeAsBytesSync(data.sublist(0, 200000));
+      await sync();
+      expect(f.readAsBytesSync(), data);
+      for (final x in r.cache.audioDir.listSync()) {
+        x.deleteSync();
+      }
+      var seen = 0;
+      void stop() {
+        if (r.syncing.step == 'send' && r.syncing.done == 2 && seen++ == 0) r.cancelSync();
+      }
+
+      r.syncing.addListener(stop);
+      await r.sync();
+      r.syncing.removeListener(stop);
+      expect((r.syncing.phase, r.syncing.error == null || seen > 0), (SyncPhase.idle, true));
+      await sync();
+      expect((r.syncing.phase, r.everySong.every(r.playable)), (SyncPhase.done, true));
+    });
+
+    test('só as playlists escolhidas', () async {
+      await r.cache.setOptions(mode: CacheMode.playlists, chosen: {await pc.listId('Do PC')});
+      await sync();
+      expect(r.cache.audioDir.listSync().length, 1, reason: 'Um certo; a Tres virou do celular ao ser mantida');
+      await r.cache.setOptions(mode: CacheMode.all);
+      await sync();
+      expect(r.everySong.every(r.playable), isTrue);
+    });
+
+    test('quem usava a conexão antiga só lê o QR code: nada some nem é copiado de novo', () async {
+      final old = dir, snapshot = File('${dir.path}/biblioteca.json').readAsStringSync();
+      final cached = {for (final f in r.cache.audioDir.listSync()) f.uri.pathSegments.last: f.statSync().modified};
+      await phone(secret: {'pc.token': 'x'}, prefs: {'pc.url': 'http://100.1.2.3:8765', 'cache.modo': 'auto'});
+      for (final s in ['musicas', 'minhas']) {
+        await Directory('${dir.path}/$s').delete(recursive: true);
+        await Directory('${old.path}/$s').rename('${dir.path}/$s');
+      }
+      File('${dir.path}/biblioteca.json').writeAsStringSync(snapshot);
+      File('${old.path}/celular.json').copySync('${dir.path}/celular.json');
+      r = await Repo.open();
+      expect((r.ready, r.needsPairing, r.library.length, r.cache.mode), (true, true, 6, CacheMode.all));
+      expect(r.prefs.getString('pc.url'), isNull);
+      await sync();
+      expect(r.syncing.phase, SyncPhase.idle, reason: 'sem parear, não conversa');
+      expect(await r.pair(await pc.qr(), 'Celular'), isNull);
+      expect(await sync(), isEmpty);
+      expect(r.syncing.phase, SyncPhase.done, reason: '${r.syncing.error}');
+      expect({for (final f in r.cache.audioDir.listSync()) f.uri.pathSegments.last: f.statSync().modified}, cached);
+      expect((await pc.songs()).length, 6);
+    });
+
+    test('esquecido no PC: pede o QR code, sem perder nada', () async {
+      await pc.call('link_forget');
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await sync();
+      expect((r.syncing.phase, r.library.length), (SyncPhase.failed, 6));
+      final off = r.syncing.error; // sem celular pareado, a porta do PC fecha
+      expect(off, contains('PC não encontrado'));
+      final q = await pc.qr(); // com o QR code na tela ela abre, e o certificado antigo é recusado
+      await sync();
+      expect((r.syncing.phase, r.syncing.unknown || r.syncing.error!.contains('não encontrado')), (SyncPhase.failed, true), reason: '${r.syncing.error}');
+      expect(await r.pair(q, 'Celular'), isNull);
+      await sync();
+      expect(r.syncing.phase, SyncPhase.done, reason: '${r.syncing.error}');
+    });
+  }, skip: File(exe).existsSync() ? null : 'app do PC não compilado');
 }

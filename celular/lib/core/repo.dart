@@ -1,29 +1,30 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'api.dart';
 import 'cache.dart';
 import 'importer.dart';
+import 'link.dart';
 import 'local.dart';
 import 'log.dart';
 import 'lrclib.dart';
 import 'models.dart';
 import 'text.dart';
 
+part 'sync.dart';
+
 /// Dados do app: conexão com o PC, biblioteca, playlists e sessão.
 ///
 /// Dois modos:
-/// - **com o PC**: a biblioteca e as playlists vêm do PC (a última cópia fica em
-///   biblioteca.json, para abrir sem conexão), mais as músicas do celular e as mudanças
-///   feitas no celular ([LocalData]). Conectado, o celular sincroniza com o PC ([_sync]):
-///   envia as músicas, as letras e as mudanças nas playlists feitas no celular (o PC vira o
-///   backup) e recebe o que é novo no PC.
+/// - **com o PC**: a biblioteca e as playlists do PC, como estavam na última sincronização
+///   (biblioteca.json), mais as músicas do celular e as mudanças feitas aqui ([LocalData]). Os dois só
+///   conversam quando o usuário toca em Sincronizar (`sync.dart`).
 /// - **só celular** ([phoneOnly]): tudo vem de [LocalData].
 ///
 /// [tracks], [library] e [playlists] são sempre o resultado final (o que a tela mostra).
@@ -36,8 +37,14 @@ class Repo extends ChangeNotifier {
   final File _snapshot;
   final LocalData local;
 
-  Api? api;
+  PcLink? link; // PC pareado
   bool phoneOnly;
+
+  /// Músicas que a sincronização vai apagar: o player precisa soltá-las.
+  void Function(Set<String> ids)? onErased;
+
+  /// Os dados mudaram numa sincronização: o player atualiza os nomes.
+  void Function()? onSynced;
 
   // o que veio do PC (sem as mudanças do celular)
   Map<String, Track> _pcTracks = {};
@@ -50,9 +57,6 @@ class Repo extends ChangeNotifier {
   List<Playlist> playlists = [];
   Session? pcSession;
 
-  bool loading = false;
-  bool online = false;
-  String? error;
   int? syncedAt; // última atualização com o PC (segundos desde 1970)
 
   Repo._(this.prefs, this.cache, this._snapshot, this.local, this.phoneOnly);
@@ -64,39 +68,43 @@ class Repo extends ChangeNotifier {
     final local = await LocalData.open(File('${dir.path}/celular.json'));
     final repo = Repo._(prefs, cache, File('${dir.path}/biblioteca.json'), local,
         prefs.getString('modo') == 'celular');
-    final url = prefs.getString('pc.url');
-    final token = await repo._readToken();
-    if (!repo.phoneOnly && url != null && token != null) repo.api = Api(url, token);
+    await repo._leaveOldServer();
+    if (!repo.phoneOnly) repo.link = PcLink.decode(await repo._readLink());
     if (!repo.phoneOnly) await repo._loadSnapshot();
     repo._rebuild();
     return repo;
   }
 
-  bool get connected => api != null;
+  bool get connected => link != null;
 
-  /// Senha de acesso ao PC: no cofre de chaves do Android (criptografada), não nas
-  /// preferências. A de versões antigas (nas preferências, em texto) é movida para lá.
+  /// O PC e a identidade deste celular ficam no cofre de chaves do Android.
   static const _secrets = FlutterSecureStorage();
-  static const _tokenKey = 'pc.token';
+  static const _linkKey = 'pc.ligacao';
 
-  Future<String?> _readToken() async {
-    final old = prefs.getString(_tokenKey);
-    if (old != null) {
-      await _secrets.write(key: _tokenKey, value: old);
-      await prefs.remove(_tokenKey);
-      return old;
-    }
+  Future<String?> _readLink() async {
     try {
-      return await _secrets.read(key: _tokenKey);
+      return await _secrets.read(key: _linkKey);
     } catch (e) {
-      Log.write('não foi possível ler a senha guardada', e);
+      Log.write('não foi possível ler a ligação guardada', e);
       return null; // pede o QR code de novo
     }
   }
 
+  /// Antes, o celular conversava com o servidor do app antigo do PC, com endereço e senha.
+  Future<void> _leaveOldServer() async {
+    if (prefs.getString('pc.url') == null) return;
+    await _secrets.delete(key: 'pc.token');
+    for (final k in ['pc.url', 'pc.token', 'cache.limite', 'cache.wifi', 'sync.wifi']) {
+      await prefs.remove(k);
+    }
+    await prefs.setBool('pc.antigo', true);
+  }
+
+  /// Já usou com um PC pela conexão antiga: falta ler o QR code novo.
+  bool get needsPairing => !phoneOnly && link == null;
+
   /// Já dá para usar o app (conectado a um PC ou no modo só celular).
-  bool get ready => connected || phoneOnly;
-  String? get serverUrl => api?.base;
+  bool get ready => connected || phoneOnly || _pcTracks.isNotEmpty || prefs.getBool('pc.antigo') == true;
   bool get hasData => tracks.isNotEmpty;
 
   Playlist? get favorites {
@@ -118,8 +126,8 @@ class Repo extends ChangeNotifier {
   /// IDs → músicas conhecidas (ignora IDs que não existem mais).
   List<Track> resolve(Iterable<String> ids) => [for (final id in ids) if (tracks[id] != null) tracks[id]!];
 
-  /// Dá para tocar agora: a música está no celular, ou é do PC e há conexão.
-  bool playable(Track t) => cache.has(t) || (online && !t.own && t.path == null && !t.missing);
+  /// Dá para tocar: a música está no celular.
+  bool playable(Track t) => cache.has(t);
 
   /// Junta o que veio do PC com o que é do celular.
   void _rebuild() {
@@ -190,25 +198,23 @@ class Repo extends ChangeNotifier {
   }
 
   // -------------------------------------------------------------- conexão
-  /// Testa a conexão e guarda endereço + senha. Devolve a mensagem de erro, ou null.
-  Future<String?> connect(Connection c) async {
-    if (!await Api.isTailscaleAddress(c.url)) {
-      return 'Esse endereço não é do Tailscale (100.x.x.x). Use o QR code das Configurações do PC.';
-    }
-    final test = Api(c.url, c.token);
+  /// Pareia com o PC do QR code. Devolve a mensagem de erro, ou null.
+  Future<String?> pair(PairCode code, String name) async {
+    final PcLink made;
     try {
-      final info = await test.getJson('/api/info');
-      if (info is! Map || info['api'] == null) return 'Esse endereço não é do servidor do PC.';
-    } on ApiError catch (e) {
-      test.close();
+      made = await PcClient.pair(code, name);
+    } on LinkError catch (e) {
       return e.message;
     }
-    api?.close();
-    api = test;
-    await prefs.setString('pc.url', test.base);
-    await _secrets.write(key: _tokenKey, value: c.token);
+    await _secrets.write(key: _linkKey, value: made.encode());
+    link = made;
+    await prefs.remove('pc.antigo');
     if (phoneOnly) await _leavePhoneOnly();
-    await refresh();
+    // o PC pode ser outro: confere tudo de novo (o que ele já tiver não é enviado)
+    local.uploaded = {};
+    local.stamps = {};
+    await _saved();
+    Log.write('pareado com ${made.name}');
     return null;
   }
 
@@ -254,7 +260,7 @@ class Repo extends ChangeNotifier {
   /// Esquece o PC: as músicas baixadas passam a ser do celular (vão para `minhas/`) e as
   /// que não estão no celular saem da biblioteca e das playlists. [playing]: música tocando.
   Future<void> forgetPc() async {
-    cache.cancel();
+    cancelSync();
     final kept = <String, Track>{};
     for (final t in _pcTracks.values) {
       final from = cache.cacheFile(t);
@@ -286,18 +292,16 @@ class Repo extends ChangeNotifier {
     // o que sobrou no cache (músicas do PC que não ficaram) não serve mais
     await cache.clearAll(keep: all.keys.toSet());
 
-    api?.close();
-    api = null;
-    online = false;
-    error = null;
+    link = null;
+    syncedAt = null;
     pcSession = null;
     _pcTracks = {};
     _pcLibrary = [];
     _pcPlaylists = [];
     phoneOnly = true;
     await prefs.setString('modo', 'celular');
-    await prefs.remove('pc.url');
-    await _secrets.delete(key: _tokenKey);
+    await prefs.remove('pc.antigo');
+    await _secrets.delete(key: _linkKey);
     try {
       if (await _snapshot.exists()) await _snapshot.delete();
     } catch (_) {}
@@ -306,63 +310,84 @@ class Repo extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Busca a biblioteca no PC (e depois sincroniza, por trás). Sem conexão, continua com a
-  /// última cópia guardada.
-  Future<void> refresh({String? playing}) async {
-    final a = api;
-    if (a == null || loading) return;
-    loading = true;
-    notifyListeners();
+  // -------------------------------------------------------- sincronização
+  final SyncState syncing = SyncState();
+  PcClient? _client;
+
+  /// Sincroniza com o PC, nos dois sentidos. Só roda quando o usuário pede. [playing]: música
+  /// tocando agora (não é apagada do celular no meio).
+  Future<void> sync({String? playing}) async {
+    if (syncing.busy || link == null) return;
+    syncing
+      ..error = null
+      ..unknown = false
+      ..summary = const []
+      ..deletions = const []
+      ..step = 'lists'
+      ..done = 0
+      ..total = 0
+      ..show(SyncPhase.finding);
+    final sw = Stopwatch()..start();
+    PcClient? c;
     try {
-      await _pull(a);
-      online = true;
-      error = null;
-      unawaited(syncCache(playing: playing));
-      unawaited(sync());
-    } on ApiError catch (e) {
-      online = false;
-      error = e.message;
-    } catch (e) {
-      online = false;
-      error = 'Erro ao ler os dados do PC: $e';
+      _stop = false;
+      c = _client = await PcClient.find(link!);
+      if (_stop) throw _Cancelled();
+      if (link!.hosts.first != c.host) {
+        link = link!.at(c.host);
+        await _secrets.write(key: _linkKey, value: link!.encode());
+      }
+      syncing.show(SyncPhase.running);
+      await _SyncJob(this, c, playing).run();
+      syncing.show(SyncPhase.done);
+      Log.write('sincronizado em ${sw.elapsed.inSeconds} s: ${syncing.summary.join(', ')}');
+    } on _Cancelled {
+      syncing.show(SyncPhase.idle);
+    } on LinkError catch (e) {
+      Log.write('sincronização parou', e);
+      final stopped = c?.closed ?? false;
+      syncing
+        ..error = e.message
+        ..unknown = e.unknown
+        ..show(stopped ? SyncPhase.idle : SyncPhase.failed);
+    } catch (e, st) {
+      Log.write('sincronização parou', e, st);
+      syncing
+        ..error = 'Algo deu errado. Tente de novo; se continuar, copie o registro em Configurações.'
+        ..show(SyncPhase.failed);
     } finally {
-      loading = false;
-      notifyListeners();
+      c?.close();
+      _client = null;
+      _changed();
+      onSynced?.call();
     }
   }
 
-  /// Lê tudo do PC.
-  Future<void> _pull(Api a) async {
-    // /api/tracks primeiro: ele registra no banco as músicas novas da pasta
-    final first = await a.getJson('/api/tracks', timeout: const Duration(seconds: 60));
-    final res = [first, ...await Future.wait([
-      a.getJson('/api/library', timeout: const Duration(seconds: 30)),
-      a.getJson('/api/playlists'),
-      a.getJson('/api/session'),
-      a.getJson('/api/info'),
-    ])];
-    _pcTracks = {
-      for (final t in (res[0]['tracks'] as List)) (t['id'] as String): Track.fromJson(t as Map<String, dynamic>)
-    };
-    _pcLibrary = [for (final id in (res[1]['tracks'] as List)) id.toString()];
-    _pcPlaylists = [for (final p in (res[2]['playlists'] as List)) Playlist.fromJson(p as Map<String, dynamic>)];
-    final s = res[3];
-    pcSession = s is Map<String, dynamic> && s.isNotEmpty ? Session.fromJson(s) : null;
-    final info = res[4];
-    apiVersion = info is Map ? ((info['api'] as num?)?.toInt() ?? 1) : 1;
-    syncedAt = nowSec();
-    final erased = res[0] is Map ? (res[0]['erased'] as List? ?? const []) : const [];
-    await _reconcile({for (final id in erased) id.toString()});
-    _rebuild();
-    await _saveSnapshot();
+  bool _stop = false;
+
+  /// Para a sincronização. A próxima continua de onde esta parou.
+  void cancelSync() {
+    _stop = true;
+    _client?.close();
+    syncing.answer(null);
   }
 
-  /// Reaplica o modo de cache (depois de mudar as opções). Só as músicas do PC entram.
-  Future<void> syncCache({String? playing}) async {
-    final a = api;
-    if (a == null || !online) return;
-    // com os dados juntados: uma música do celular que o PC também tem não é baixada de novo
-    await cache.sync(a, {for (final id in _pcTracks.keys) id: tracks[id]!}, _pcLibrary, playlists, keep: playing);
+  void _changed() {
+    _rebuild();
+    notifyListeners();
+  }
+
+  /// O que falta enviar ao PC.
+  int get pending =>
+      toUpload.length + local.changes.length + local.pendingLyrics.length + local.pendingErase.length + local.names.length;
+
+  Future<void> _adoptLibrary(_Remote r) async {
+    _pcTracks = r.tracks;
+    _pcLibrary = r.library;
+    _pcPlaylists = r.playlists;
+    pcSession = r.session;
+    _changed();
+    await _saveSnapshot();
   }
 
   Future<void> _loadSnapshot() async {
@@ -375,6 +400,7 @@ class Repo extends ChangeNotifier {
       _pcLibrary = [for (final id in (j['library'] as List)) id.toString()];
       _pcPlaylists = [for (final p in (j['playlists'] as List)) Playlist.fromJson(p as Map<String, dynamic>)];
       syncedAt = (j['synced'] as num?)?.toInt();
+      if (j['session'] is Map<String, dynamic>) pcSession = Session.fromJson(j['session'] as Map<String, dynamic>);
     } catch (_) {}
   }
 
@@ -385,6 +411,7 @@ class Repo extends ChangeNotifier {
       'library': _pcLibrary,
       'playlists': [for (final p in _pcPlaylists) p.toJson()],
       'synced': syncedAt,
+      'session': pcSession?.toJson(),
     }));
     await tmp.rename(_snapshot.path);
   }
@@ -463,7 +490,6 @@ class Repo extends ChangeNotifier {
       notifyListeners();
     }
     Log.write('adicionar músicas: ${res.summary()}');
-    if (res.added > 0) _scheduleSync();
     return (res, ids);
   }
 
@@ -553,7 +579,6 @@ class Repo extends ChangeNotifier {
       notifyListeners();
     }
     Log.write('pasta vigiada: ${res.summary()}');
-    if (res.added > 0) _scheduleSync();
     return res;
   }
 
@@ -582,7 +607,7 @@ class Repo extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Corrige o nome da música no celular. No PC, muda na sincronização nova.
+  /// Corrige o nome da música no celular. No PC, o arquivo muda ao sincronizar.
   Future<void> renameTrack(String id, String artist, String title) async {
     final own = local.tracks[id];
     if (own != null && !_pcTracks.containsKey(id)) {
@@ -593,9 +618,6 @@ class Repo extends ChangeNotifier {
     }
     await _saved();
   }
-
-  /// Nomes e letras trocadas que o servidor atual do PC ainda não aceita.
-  int get waitingNewSync => phoneOnly ? 0 : local.names.length + local.replaced.length;
 
   /// Registra uma mudança: no modo só celular vai direto para as playlists; com o PC fica
   /// guardada em [LocalData.changes] (aplicada por cima do PC e enviada na sincronização).
@@ -608,7 +630,6 @@ class Repo extends ChangeNotifier {
     await local.save();
     _rebuild();
     notifyListeners();
-    _scheduleSync();
   }
 
   Future<String> createPlaylist(String name) async {
@@ -638,14 +659,13 @@ class Repo extends ChangeNotifier {
         } else {
           local.playlists.insert(at.clamp(0, local.playlists.length), before);
         }
-      } else if (_syncing || !local.changes.remove(c)) {
+      } else if (syncing.busy || !local.changes.remove(c)) {
         if (c.op == 'delete') local.changes.add(Change('create', c.list, name: before.name, at: nowSec()));
         final back = c.op == 'delete' ? before.tracks : [for (final id in before.tracks) if (c.tracks.contains(id)) id];
         if (back.isNotEmpty) local.changes.add(Change('add', c.list, tracks: back, at: nowSec()));
       }
       await _saved();
-      _scheduleSync();
-    };
+      };
   }
 
   Future<void> addToPlaylist(String id, List<String> ids) =>
@@ -667,162 +687,17 @@ class Repo extends ChangeNotifier {
     }
   }
 
-  // ---------------------------------------------- sincronização com o PC
-  /// Versão da API do servidor (2 = aceita o que vem do celular).
-  int apiVersion = 0;
-
-  /// Andamento do envio de músicas ao PC (para a tela).
-  final ImportProgress syncing = ImportProgress();
-
-  /// Aviso da última sincronização (ex.: esperando Wi-Fi), ou null.
-  String? syncNote;
-  bool _syncing = false;
-  bool _syncAgain = false;
-  Timer? _syncTimer;
-
-  /// Enviar músicas ao PC só no Wi-Fi (padrão: sim). Letras e playlists vão sempre.
-  bool get syncWifiOnly => prefs.getBool('sync.wifi') ?? true;
-
-  Future<void> setSyncWifiOnly(bool v) async {
-    await prefs.setBool('sync.wifi', v);
-    notifyListeners();
-    if (!v) _scheduleSync();
-  }
-
+  // ------------------------------------------------- enviar ao PC
   /// Músicas do celular que o PC ainda não tem (e que ainda estão no celular).
   List<Track> get toUpload => [
         for (final t in local.tracks.values)
           if (!local.uploaded.contains(t.id) && !local.refused.contains(t.id) && cache.has(t)) t
       ];
-  int get pendingChanges => local.changes.length;
-  int get pendingLyrics => local.pendingLyrics.difference(local.replaced).length;
-  bool get hasPending =>
-      toUpload.isNotEmpty || local.changes.isNotEmpty || pendingLyrics > 0 || local.pendingErase.isNotEmpty;
-  bool get syncBusy => _syncing || (_syncTimer?.isActive ?? false);
-
-  /// Sincroniza daqui a pouco (depois de uma mudança; várias seguidas viram uma só). Espera o
-  /// tempo do aviso "Desfazer".
-  void _scheduleSync() {
-    if (phoneOnly || api == null || !online) return;
-    _syncTimer?.cancel();
-    _syncTimer = Timer(const Duration(seconds: 6), () => unawaited(sync()));
-  }
-
-  /// Envia ao PC o que é novo no celular e, se mandou algo, lê tudo do PC de novo.
-  Future<void> sync() async {
-    final a = api;
-    if (a == null || phoneOnly || !online) return;
-    if (apiVersion < 2) {
-      syncNote = hasPending ? 'Atualize o app do PC para enviar o que é novo no celular.' : null;
-      notifyListeners();
-      return;
-    }
-    if (_syncing) {
-      _syncAgain = true;
-      return;
-    }
-    _syncing = true;
-    try {
-      do {
-        _syncAgain = false;
-        syncNote = null;
-        var sent = false;
-        try {
-          sent = await _push(a);
-        } on ApiError catch (e) {
-          syncNote = e.message;
-          Log.write('sincronização falhou', e);
-        } catch (e) {
-          syncNote = 'Erro ao sincronizar: $e';
-          Log.write('sincronização falhou', e);
-        }
-        if (sent && api == a) {
-          try {
-            await _pull(a);
-          } catch (e) {
-            Log.write('sincronização: falha ao ler de novo', e);
-          }
-        }
-        notifyListeners();
-      } while (_syncAgain && api == a);
-    } finally {
-      _syncing = false;
-    }
-  }
-
-  /// Músicas, depois letras, depois playlists (que podem citar as músicas recém-enviadas).
-  /// Devolve true se mudou algo no PC.
-  Future<bool> _push(Api a) async {
-    var sent = false;
-    if (apiVersion >= 3) sent |= await _pushErase(a);
-    final todo = toUpload;
-    if (todo.isNotEmpty) sent |= await _uploadTracks(a, todo);
-    sent |= await _pushLyrics(a);
-    sent |= await _pushChanges(a);
-    return sent;
-  }
-
   /// Nome do arquivo no PC: "Artista - Título.mp3" (sem número: o PC numera depois).
   static String uploadName(Track t) {
     final base = [if (t.artist.isNotEmpty) t.artist, if (t.title.isNotEmpty) t.title].join(' - ');
     return '${base.isEmpty ? 'Música do celular' : base}.${t.ext}';
   }
-
-  Future<bool> _uploadTracks(Api a, List<Track> todo) async {
-    var sent = false;
-    syncing.start('Enviando músicas ao PC', todo.length);
-    try {
-      // 1) o PC já tem alguma? (mesmo ID, ou a mesma música com outro ID)
-      final items = <Map<String, dynamic>>[];
-      for (final t in todo) {
-        var size = t.fpSize, hash = t.fpHash;
-        if (size == null || hash == null) (size, hash) = await fingerprint(cache.audioFile(t));
-        items.add({'id': t.id, 'size': size, 'hash': hash});
-      }
-      final m = await a.sendJson('POST', '/api/tracks/match', {'tracks': items});
-      final known = (m is Map && m['ids'] is Map) ? (m['ids'] as Map) : const {};
-      for (final t in todo) {
-        final pc = known[t.id];
-        if (pc is! String) continue;
-        await _adopt(t.id, pc);
-        syncing.step();
-      }
-      await local.save();
-      // 2) envia as outras, uma por vez
-      for (final t in todo) {
-        if (known.containsKey(t.id)) continue;
-        if (syncWifiOnly && !await cache.onWifi()) {
-          syncNote = 'Esperando Wi-Fi para enviar ${plural(syncing.total - syncing.done)} ao PC.';
-          break;
-        }
-        try {
-          final r = await a.upload(
-              '/api/tracks/${t.id}/upload?name=${Uri.encodeQueryComponent(uploadName(tracks[t.id] ?? t))}', cache.audioFile(t));
-          final pc = r is Map ? r['id'] : null;
-          await _adopt(t.id, pc is String ? pc : t.id);
-          await local.save();
-          sent = true;
-          Log.write('enviada ao PC: ${t.id}');
-        } on ApiError catch (e) {
-          Log.write('falha ao enviar ${t.id}', e);
-          if (e.status == 415) {
-            local.refused.add(t.id); // o PC não aceitou o arquivo: não tenta de novo
-            await local.save();
-          } else if (e.auth || e.status == 409 || e.status == 507 || e.status == null) {
-            // senha, pasta não escolhida no PC, PC sem espaço ou sem conexão: para
-            syncNote = e.message;
-            break;
-          }
-        }
-        syncing.step();
-      }
-    } finally {
-      syncing.finish();
-    }
-    return sent;
-  }
-
-  static String plural(int n) => '$n ${n == 1 ? 'música' : 'músicas'}';
 
   /// A música [from] do celular está no PC como [to] (normalmente o mesmo ID).
   Future<void> _adopt(String from, String to) async {
@@ -881,94 +756,7 @@ class Repo extends ChangeNotifier {
     Log.write('música $from já estava no PC como $to');
   }
 
-  Future<bool> _pushLyrics(Api a) async {
-    var sent = false;
-    for (final id in [...local.pendingLyrics]) {
-      if (local.replaced.contains(id)) continue; // este servidor não troca a letra do PC
-      // a música precisa estar no PC (as do celular vão antes, em _uploadTracks)
-      if (!_pcTracks.containsKey(id) && !local.uploaded.contains(id)) continue;
-      final f = cache.phoneLyricsFile(id);
-      if (!await f.exists()) {
-        local.pendingLyrics.remove(id);
-        local.phoneLyrics.remove(id);
-        continue;
-      }
-      try {
-        final r = await a.sendJson('PUT', '/api/tracks/${Uri.encodeComponent(id)}/lyrics', {'lrc': await f.readAsString()});
-        Log.write('letra $id enviada ao PC (${r is Map && r['saved'] == true ? 'gravada' : 'o PC já tinha uma'})');
-      } on ApiError catch (e) {
-        if (e.status != 404 && e.status != 400 && e.status != 422) rethrow;
-        Log.write('letra $id não foi para o PC', e); // música sumiu no PC ou letra inválida
-      }
-      local.pendingLyrics.remove(id);
-      local.phoneLyrics.remove(id);
-      await cache.adoptPhoneLyrics(id);
-      await local.save();
-      sent = true;
-    }
-    return sent;
-  }
-
-  Future<bool> _pushChanges(Api a) async {
-    if (local.changes.isEmpty) return false;
-    // mudanças que citam músicas do celular ainda não enviadas esperam (o PC ignoraria)
-    final waiting = {for (final t in toUpload) t.id};
-    if (local.changes.any((c) => c.tracks.any(waiting.contains))) return false;
-    final batch = [...local.changes];
-    await a.sendJson('POST', '/api/playlists/changes', {'changes': [for (final c in batch) c.toJson()]});
-    // tira só as enviadas (outras podem ter chegado enquanto isso) e já aplica sobre a cópia
-    // do PC, para nada sumir da tela se a leitura seguinte falhar
-    local.changes = [for (final c in local.changes) if (!batch.contains(c)) c];
-    _pcPlaylists = applyChanges(_pcPlaylists, batch);
-    await local.save();
-    await _saveSnapshot();
-    _rebuild();
-    Log.write('${batch.length} mudanças de playlists enviadas ao PC');
-    return true;
-  }
-
-  // ------------------------------------------------ apagar e devolver
-  /// Confere o que mudou no PC (a cada leitura):
-  /// - [erased]: apagadas no PC com "Apagar dos dois lados" -> apaga no celular também;
-  /// - músicas que sumiram do PC ([Track.gone]): se o celular tem o arquivo, ela volta para o
-  ///   PC na sincronização (as do celular são reenviadas; as do PC guardadas no celular
-  ///   passam a ser do celular). Para uma música sumir de vez, só "Apagar dos dois lados".
-  Future<void> _reconcile(Set<String> erased) async {
-    var changed = false;
-    for (final id in erased) {
-      local.pendingErase.remove(id);
-      final t = local.tracks[id] ?? _pcTracks[id];
-      if (local.tracks.containsKey(id) || (t != null && cache.has(t))) {
-        await _eraseLocal(t!);
-        changed = true;
-      }
-    }
-    if (apiVersion >= 3) {
-      for (final t in _pcTracks.values) {
-        if (!t.gone || local.pendingErase.contains(t.id)) continue;
-        if (local.tracks.containsKey(t.id)) {
-          if (local.uploaded.remove(t.id)) changed = true; // (b) manda de novo
-          continue;
-        }
-        final f = cache.cacheFile(t);
-        if (!await f.exists()) continue;
-        // (a) a cópia guardada vira música do celular (e volta para o PC)
-        try {
-          final own = t.copyWith(own: true, missing: false);
-          await f.rename(cache.ownFile(own).path);
-          final (size, hash) = await fingerprint(cache.ownFile(own));
-          local.tracks[t.id] = own.copyWith(fpSize: size, fpHash: hash);
-          if (!local.library.contains(t.id)) local.library.add(t.id);
-          changed = true;
-          Log.write('música ${t.id} sumiu do PC: fica no celular e volta para o PC');
-        } catch (e) {
-          Log.write('falha ao guardar ${t.id}, que sumiu do PC', e);
-        }
-      }
-    }
-    if (changed) await local.save();
-  }
-
+  // ------------------------------------------------ apagar
   /// Tira a música do celular: arquivos, biblioteca, playlists do celular e pendências.
   /// Devolve false se o arquivo da pasta vigiada não pôde ser apagado (aí ele fica
   /// escondido: a pasta vigiada não o traz de volta).
@@ -999,6 +787,7 @@ class Repo extends ChangeNotifier {
     }
     local.names.remove(id);
     local.shift.remove(id);
+    local.stamps.remove(id);
     return fileGone;
   }
 
@@ -1012,29 +801,13 @@ class Repo extends ChangeNotifier {
     await local.save();
     _rebuild();
     notifyListeners();
-    _scheduleSync();
     Log.write('apagada dos dois lados: ${t.id}${onPc ? ' (falta no PC)' : ''}');
     return ok;
   }
 
-  Future<bool> _pushErase(Api a) async {
-    var sent = false;
-    for (final id in [...local.pendingErase]) {
-      try {
-        await a.sendJson('DELETE', '/api/tracks/${Uri.encodeComponent(id)}', const {});
-      } on ApiError catch (e) {
-        if (e.status != 404 && e.status != 400) rethrow; // 409: o PC não conseguiu (tenta depois)
-      }
-      local.pendingErase.remove(id);
-      await local.save();
-      sent = true;
-    }
-    return sent;
-  }
-
   // ------------------------------------------------------------- letras
-  /// Guarda a letra achada no LRCLIB. Conectado, ela vai para o PC na sincronização
-  /// (gravada como .lrc ao lado da música); sem PC, fica pendente.
+  /// Guarda a letra achada no LRCLIB. Ela vai para o PC ao sincronizar (gravada como .lrc ao
+  /// lado da música).
   /// Se a música já tinha letra, esta toma o lugar dela no celular. Devolve como desfazer.
   Future<Future<void> Function()> saveFoundLyrics(Track t, String lrcText) async {
     final id = t.id;
@@ -1047,7 +820,6 @@ class Repo extends ChangeNotifier {
     local.phoneLyrics.add(id);
     local.pendingLyrics.add(id);
     await _saved();
-    _scheduleSync();
     return () async {
       if (before != null) {
         await cache.savePhoneLyrics(id, before);

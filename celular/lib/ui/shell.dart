@@ -16,16 +16,14 @@ class Shell extends StatefulWidget {
   State<Shell> createState() => _ShellState();
 }
 
-class _ShellState extends State<Shell> with WidgetsBindingObserver {
+class _ShellState extends State<Shell> {
   int _tab = 0;
   final _navs = List.generate(3, (_) => GlobalKey<NavigatorState>());
   StreamSubscription<String>? _errSub;
-  Timer? _retry;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     setTabPusher((route) {
       selection.value = null;
       Navigator.of(context).popUntil((r) => r.isFirst); // fecha o player e as janelas
@@ -34,32 +32,17 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     _errSub = player.errors.stream.listen((m) {
       if (mounted) toast(context, m);
     });
-    // sem conexão: tenta de novo a cada 30 s enquanto o app está aberto
     // pasta vigiada: procura músicas novas ao abrir o app (sem pedir permissão aqui)
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) scanFolder(context, quiet: true);
-    });
-    _retry = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (repo.connected && !repo.online && !repo.loading) repo.refresh(playing: player.current.value?.id);
     });
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     setTabPusher(null);
     _errSub?.cancel();
-    _retry?.cancel();
     super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) return;
-    // voltando ao app: atualiza se estava sem conexão ou se faz mais de 2 min
-    final last = repo.syncedAt ?? 0;
-    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    if (!repo.online || now - last > 120) repo.refresh(playing: player.current.value?.id);
   }
 
   void _select(int i) {

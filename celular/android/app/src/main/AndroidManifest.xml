@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- rede (servidor do PC pelo Tailscale) -->
+    <!-- rede: o PC, na rede de casa, e a busca de letras -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <!-- tocar em segundo plano, com controles na tela de bloqueio e na notificação -->
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
@@ -10,12 +10,15 @@
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
 
-    <!-- usesCleartextTraffic: o servidor usa http:// (o Tailscale já criptografa a conexão) -->
+    <!-- sem conexão aberta (http://) e sem cópia dos dados para fora do celular: a chave que
+         identifica este celular para o PC não pode sair daqui -->
     <application
         android:label="Spotify 2"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="false"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/sem_copia">
         <activity
             android:name=".MainActivity"
             android:exported="true"

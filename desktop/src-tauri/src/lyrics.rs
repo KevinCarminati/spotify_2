@@ -56,6 +56,13 @@ pub fn languages(audio: &Path) -> Vec<&'static str> {
     LANGS.iter().map(|l| l.0).filter(|k| translation_path(audio, k).is_file()).collect()
 }
 
+/// Muda quando a letra ou uma tradução é gravada, criada ou apagada. 0 = nada.
+pub fn stamp(audio: &Path) -> u64 {
+    let time = |p: &PathBuf| p.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok();
+    let all = companions(audio).into_iter().enumerate().filter_map(|(i, p)| Some((i as u64 + 1) * time(&p)?.as_millis() as u64));
+    all.fold(0, |a, b| (a ^ b).wrapping_mul(31)) % (1 << 52)
+}
+
 /// Tira caracteres de controle (menos tab e quebra de linha).
 pub fn clean(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| !c.is_ascii_control() || matches!(c, '\t' | '\n')).collect()

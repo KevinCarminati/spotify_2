@@ -12,11 +12,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:spotify2_celular/app.dart';
+import 'package:spotify2_celular/core/link.dart';
 import 'package:spotify2_celular/core/player.dart';
 import 'package:spotify2_celular/core/repo.dart';
 import 'package:spotify2_celular/main.dart';
 import 'package:spotify2_celular/ui/nav.dart';
 import 'package:spotify2_celular/ui/player_screen.dart';
+import 'package:spotify2_celular/ui/sync_sheet.dart';
 import 'package:spotify2_celular/ui/widgets.dart';
 
 import 'fakes.dart';
@@ -147,7 +149,7 @@ void main() {
     await wait(500);
     await tap(find.text('Pronto'));
     expect(repo.playlist('p1')!.tracks, ['t6', 't7', 't5', 't0', 't3']);
-    expect(repo.hasPending, isFalse, reason: 'a ordem não vai para o PC');
+    expect(repo.pending, 0, reason: 'a ordem não vai para o PC');
     await tap(find.byTooltip('Opções da playlist'));
     expect(find.text('Usar a ordem do PC'), findsOneWidget);
     await back();
@@ -306,6 +308,44 @@ void main() {
     await tap(find.text('Início'));
     await tap(find.text('Início')); // de novo: volta ao começo da aba
     await shot('21-inicio-pequena');
+    // sincronizar: sem parear, pede o QR code
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    await tap(find.byTooltip('Sincronizar').hitTestable());
+    await shot('24-conectar');
+    expect(find.text('Ler QR code'), findsOneWidget);
+    await back();
+    repo.link = const PcLink(name: 'PC-DA-SALA', hosts: ['127.0.0.1'], port: 1, print: 'x', cert: 'x', key: 'x');
+    repo.syncedAt = DateTime.now().millisecondsSinceEpoch ~/ 1000 - 5 * 86400;
+    final s = repo.syncing;
+    s
+      ..deletions = const [Deletion('a', 'Fine China — Future, Juice WRLD', here: true), Deletion('b', 'Lucid Dreams — Juice WRLD', here: false), Deletion('p', 'Festa', playlist: true, here: false)]
+      ..show(SyncPhase.asking);
+    await shot('25-antes');
+    await tap(find.byType(SyncButton));
+    await tap(find.textContaining('Lucid Dreams — '));
+    expect(find.text('Apagar 2 itens'), findsOneWidget);
+    await shot('25-perguntar');
+    s
+      ..step = 'send'
+      ..done = 11
+      ..total = 219
+      ..show(SyncPhase.running);
+    await shot('26-copiando');
+    expect(find.text('Copiando 12 de 219 músicas'), findsOneWidget);
+    s
+      ..summary = const ['208 músicas novas no celular', '2 playlists atualizadas', '1 item apagado']
+      ..show(SyncPhase.done);
+    await shot('27-pronto');
+    s
+      ..error = 'PC não encontrado. Abra o app no PC e confira se os dois estão no mesmo Wi-Fi.'
+      ..show(SyncPhase.failed);
+    await shot('28-falhou');
+    await tap(find.text('Fechar'));
+    s.show(SyncPhase.idle);
+    await tap(find.text('Biblioteca'));
+    await shot('29-biblioteca');
+    expect(find.textContaining('Sincronizado há 5 dias'), findsOneWidget);
+    await tap(find.text('Início'));
     await tap(find.byTooltip('Configurações'));
     await shot('22-configuracoes');
     await tester.drag(find.byType(Scrollable).last, const Offset(0, -1500));

@@ -55,6 +55,8 @@ ThemeData buildTheme() {
       actionTextColor: Color(0xFF5B35C9),
       behavior: SnackBarBehavior.floating,
     ),
+    progressIndicatorTheme:
+        const ProgressIndicatorThemeData(color: C.accent, linearTrackColor: Colors.white24, circularTrackColor: Colors.white24),
     dividerTheme: const DividerThemeData(color: Colors.white12),
     dialogTheme: DialogThemeData(
       backgroundColor: C.card,

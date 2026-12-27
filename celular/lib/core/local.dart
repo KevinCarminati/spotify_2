@@ -79,9 +79,10 @@ List<Playlist> applyChanges(List<Playlist> base, Iterable<Change> changes) {
 /// - [uploaded]: músicas do celular que o PC já tem (enviadas ou reconhecidas);
 /// - [phoneLyrics]: músicas com letra achada pelo celular (`letras_celular/<id>.lrc`);
 /// - [pendingLyrics]: dessas, as que ainda não foram enviadas ao PC;
-/// - [replaced]: dessas, as trocadas no celular numa música que já tinha letra. O servidor atual
-///   nunca substitui a do PC, então elas esperam a sincronização nova;
-/// - [names]: artista e título corrigidos no celular (também esperam a sincronização nova);
+/// - [replaced]: dessas, as trocadas no celular numa música que já tinha letra (as outras nunca
+///   tomam o lugar da do PC);
+/// - [names]: artista e título corrigidos no celular, ainda não enviados;
+/// - [stamps]: versão da letra do PC guardada aqui, para buscar de novo só quando mudar;
 /// - [order]: ordem das playlists feita no celular. Vale só aqui, nunca vai para o PC;
 /// - [shift]: segundos que a letra foi adiantada (positivo) ou atrasada no celular.
 class LocalData {
@@ -97,6 +98,7 @@ class LocalData {
   Map<String, (String, String)> names = {};
   Map<String, List<String>> order = {};
   Map<String, double> shift = {};
+  Map<String, int> stamps = {};
   Set<String> refused = {}; // músicas que o PC recusou (não são áudio): não tenta de novo
   Set<String> pendingErase = {}; // "Apagar dos dois lados" ainda não enviado ao PC
   Set<String> hidden = {}; // "tamanho:sha1" de arquivos da pasta vigiada que o Android não deixou apagar
@@ -131,6 +133,7 @@ class LocalData {
             e.key.toString(): [for (final id in e.value as List) id.toString()]
         };
         d.shift = {for (final e in (j['shift'] as Map? ?? const {}).entries) e.key.toString(): (e.value as num).toDouble()};
+        d.stamps = {for (final e in (j['stamps'] as Map? ?? const {}).entries) e.key.toString(): (e.value as num).toInt()};
         d.refused = ids('refused');
         d.pendingErase = ids('pending_erase');
         d.hidden = ids('hidden');
@@ -158,6 +161,7 @@ class LocalData {
       'names': {for (final e in names.entries) e.key: [e.value.$1, e.value.$2]},
       'order': order,
       'shift': shift,
+      'stamps': stamps,
       'refused': refused.toList(),
       'pending_erase': pendingErase.toList(),
       'hidden': hidden.toList(),

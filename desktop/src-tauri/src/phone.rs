@@ -262,6 +262,7 @@ fn library(h: &dyn Host) -> Answer {
                 "ext": t.path.extension().unwrap_or_default().to_string_lossy().to_lowercase(),
                 "size": size, "hash": hash, "duration": duration, "cover": cover,
                 "lyrics": !t.missing && lyrics::lyrics_path(&t.path).is_file(),
+                "lyricsStamp": if t.missing { 0 } else { lyrics::stamp(&t.path) },
                 "translations": if t.missing { vec![] } else { lyrics::languages(&t.path) },
             })
         })

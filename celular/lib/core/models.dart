@@ -1,4 +1,4 @@
-// Dados vindos do servidor do PC (spotify2/servidor.py, API versão 1) e do próprio celular.
+// Dados vindos do PC (desktop/src-tauri/src/phone.rs) e do próprio celular.
 
 class Track {
   final String id;
@@ -16,6 +16,9 @@ class Track {
   final bool gone;
   final bool lyrics;
   final List<String> translations;
+
+  /// Muda quando a letra ou uma tradução muda no PC.
+  final int lyricsStamp;
 
   /// Música do celular: o arquivo fica em `minhas/` (nunca apagada pelo cache) ou em [path].
   /// As do PC (own = false) só ficam no celular como cache, em `musicas/`.
@@ -42,6 +45,7 @@ class Track {
     this.gone = false,
     this.lyrics = false,
     this.translations = const [],
+    this.lyricsStamp = 0,
     this.own = false,
     this.path,
     this.fpSize,
@@ -74,6 +78,7 @@ class Track {
         gone: gone,
         lyrics: lyrics ?? this.lyrics,
         translations: translations ?? this.translations,
+        lyricsStamp: lyricsStamp,
         own: own ?? this.own,
         path: path ?? this.path,
         fpSize: fpSize ?? this.fpSize,
@@ -93,6 +98,7 @@ class Track {
         gone: j['gone'] == true,
         lyrics: j['lyrics'] == true,
         translations: [for (final t in (j['translations'] as List? ?? const [])) t.toString()],
+        lyricsStamp: (j['lyricsStamp'] as num?)?.toInt() ?? 0,
         own: j['own'] == true,
         path: j['path'] as String?,
         fpSize: (j['fp_size'] as num?)?.toInt(),
@@ -112,6 +118,7 @@ class Track {
         if (gone) 'gone': true,
         'lyrics': lyrics,
         'translations': translations,
+        'lyricsStamp': lyricsStamp,
         if (own) 'own': true,
         if (path != null) 'path': path,
         if (fpSize != null) 'fp_size': fpSize,

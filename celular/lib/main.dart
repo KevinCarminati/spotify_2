@@ -8,6 +8,7 @@ import 'app.dart';
 import 'core/log.dart';
 import 'core/player.dart';
 import 'core/repo.dart';
+import 'core/screen.dart';
 import 'ui/connect.dart';
 import 'ui/shell.dart';
 
@@ -42,11 +43,13 @@ Future<void> main() async {
       androidStopForegroundOnPause: true,
     ),
   );
+  repo.onErased = player.forget;
+  repo.onSynced = player.refresh;
+  repo.syncing.addListener(() => keepScreenOn(repo.syncing.busy));
   // volta para a música e o tempo onde parou (em pausa)
   final s = repo.phoneSession;
   if (s != null && !s.isEmpty) await player.restore(s);
   runApp(const SpotifyApp());
-  if (repo.connected) repo.refresh(playing: player.current.value?.id);
 }
 
 class SpotifyApp extends StatelessWidget {

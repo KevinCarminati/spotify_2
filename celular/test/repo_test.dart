@@ -99,10 +99,10 @@ void main() {
       'synced': 1,
     }));
     final repo = await Repo.open();
-    expect(repo.connected, isTrue);
-    // senha de versão antiga (nas preferências) foi para o cofre
-    expect(repo.prefs.getString('pc.token'), isNull);
-    expect(await const FlutterSecureStorage().read(key: 'pc.token'), 'x' * 30);
+    // vinha da conexão antiga: a biblioteca continua e falta só ler o QR code
+    expect((repo.ready, repo.connected, repo.needsPairing), (true, false, true));
+    expect((repo.prefs.getString('pc.url'), repo.prefs.getString('pc.token')), (null, null));
+    expect(await const FlutterSecureStorage().read(key: 'pc.token'), isNull);
     await repo.addToPlaylist('p', ['b']);
     await repo.toggleFavorite('a');
     expect(repo.playlist('p')!.tracks, ['a', 'b']);
