@@ -6,6 +6,7 @@ import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 
+import 'history.dart';
 import 'log.dart';
 import 'models.dart';
 import 'repo.dart';
@@ -39,12 +40,16 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   int _next = 0; // músicas de "tocar a seguir" ainda na frente da fila
   Timer? _saveTimer;
 
+  /// Tempo ouvido da música atual, para o histórico.
+  final Meter meter = Meter();
+
   PlayerHandler(this.repo) {
     player.playbackEventStream.listen((_) => _broadcast(), onError: (Object e, StackTrace st) {
       Log.write('erro do player (${currentTrack?.id})', e, st);
       errors.add('Erro ao tocar: $e');
     });
     player.playingStream.listen((_) {
+      _count();
       _broadcast();
       saveSession();
     });
@@ -57,7 +62,9 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
       if (d != null && item != null && item.duration == null) mediaItem.add(item.copyWith(duration: d));
     });
     _saveTimer = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (player.playing) saveSession();
+      if (!player.playing) return;
+      _count();
+      saveSession();
     });
     _setupSession();
   }
@@ -67,6 +74,18 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     await session.configure(const AudioSessionConfiguration.music());
     // fone desconectado: pausa (em vez de tocar no alto-falante)
     session.becomingNoisyEventStream.listen((_) => player.pause());
+  }
+
+  /// Soma o tempo tocado até agora e guarda, para o caso de o Android encerrar o app.
+  void _count() {
+    meter.tick(currentTrack, player.playing && _loaded && player.processingState != ProcessingState.completed);
+    repo.history.keep(meter.now);
+  }
+
+  /// A música acabou, foi trocada ou recomeçou.
+  void _heard() {
+    final p = meter.done();
+    if (p != null) unawaited(repo.history.add(p));
   }
 
   Track? get currentTrack => pos >= 0 && pos < order.length ? items[order[pos]] : null;
@@ -279,6 +298,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   void _prepare(Duration at) {
     final t = currentTrack;
     if (t == null) return;
+    _heard();
     _loadGen++;
     _loaded = false;
     _pendingPos = at;
@@ -298,6 +318,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     final t = currentTrack;
     if (t == null) return;
     final gen = ++_loadGen;
+    _heard();
     current.value = t;
     mediaItem.add(_item(t, null));
     repo.cache.touch(t.id);
@@ -321,6 +342,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     }
     if (gen != _loadGen) return;
     if (play) unawaited(player.play());
+    _count(); // já tocava: a troca de música não avisa
     saveSession();
     unawaited(repo.autoFindLyrics(t)); // só faz algo com a opção ligada e sem letra
   }
@@ -371,13 +393,17 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   }
 
   void _onCompleted() {
+    _heard();
     if (sleep.value == sleepAtEnd) {
       sleep.value = null;
       player.pause().then((_) => player.seek(Duration.zero));
       return;
     }
     if (repeat == 2) {
-      player.seek(Duration.zero).then((_) => player.play());
+      player.seek(Duration.zero).then((_) {
+        _count();
+        return player.play();
+      });
     } else {
       _step(1, auto: true);
     }
@@ -425,7 +451,9 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   @override
   Future<void> skipToPrevious() async {
     if (position > const Duration(seconds: 3)) {
+      _heard(); // ouvir de novo é outra vez
       await seek(Duration.zero);
+      _count();
     } else {
       await _step(-1);
     }
@@ -490,6 +518,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     // guarda o tempo para continuar dali ao tocar de novo
     if (_loaded) _pendingPos = player.position;
     _stopped = true;
+    _heard();
     await player.stop();
     _loaded = false;
     await super.stop(); // processingState idle: o audio_service encerra o serviço e a notificação

@@ -106,6 +106,7 @@ class _SyncJob {
     await repo._adoptLibrary(remote);
     await _copy();
     await _texts();
+    await _plays();
     _check();
     final lists = repo.playlists.where((p) => before[p.id] != '${p.name}|${p.tracks.join(',')}').length +
         before.keys.where((id) => repo.playlist(id) == null).length;
@@ -502,6 +503,17 @@ class _SyncJob {
         throw const LinkError('Não foi possível gravar no celular. Ele pode estar sem espaço.');
       }
       if (i % 5 == 4) repo._changed(); // as novas já aparecem enquanto as outras chegam
+    }
+  }
+
+  /// O que foi ouvido em cada aparelho. Se não der, a sincronização segue: fica para a próxima.
+  Future<void> _plays() async {
+    _check();
+    try {
+      await repo.history.sync(pc);
+    } on LinkError catch (e) {
+      if (e.status == null || e.status == 401 || e.status == 410) rethrow;
+      Log.write('histórico não sincronizado', e);
     }
   }
 

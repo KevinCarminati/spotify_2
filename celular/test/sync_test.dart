@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:spotify2_celular/core/cache.dart';
+import 'package:spotify2_celular/core/history.dart';
 import 'package:spotify2_celular/core/importer.dart';
 import 'package:spotify2_celular/core/link.dart';
 import 'package:spotify2_celular/core/lrclib.dart';
@@ -313,6 +314,36 @@ void main() {
       await sync();
       expect(lrc.readAsStringSync(), '[offset:+500]\n[00:02.00]Trocada de novo');
       expect((offset(), r.lyricsShift(id), r.pending), (0.5, 0.0, 0));
+    });
+
+    test('o que foi ouvido se junta nos dois, sem repetir', () async {
+      Future<String> sql(String q) async {
+        final p = await Process.run('../.venv/Scripts/python.exe', ['-c',
+            'import sqlite3,sys;c=sqlite3.connect(sys.argv[1]);r=c.execute(sys.argv[2]).fetchall();c.commit();print(r)',
+            '$profile/.organizador_musicas/biblioteca.db', q]);
+        expect(p.exitCode, 0, reason: '${p.stderr}');
+        return (p.stdout as String).trim();
+      }
+
+      String hex(int n) => n.toRadixString(16).padLeft(16, '0');
+      final song = r.library.first;
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000 - 5000;
+      await r.history.add(Play(id: hex(1), track: song, at: now + 1, secs: 60, title: 'T1', artist: 'A', duration: 200));
+      await sql("INSERT INTO plays VALUES ('${hex(2)}','$song',${now + 2},45,'No PC','A',200,'pc',1)");
+      final pending = r.pending;
+      await sync();
+      expect((r.syncing.phase, r.syncing.summary.join('|'), r.pending), (SyncPhase.done, 'Já estava tudo em dia.', pending));
+      Future<String> here() async => ([for (final p in await r.history.all()) '${p.title}:${p.device}']..sort()).join(' ');
+      expect((await here(), r.history.pending.length), ('No PC:pc T1:phone', 0));
+      expect(await sql('SELECT title, device, seq FROM plays ORDER BY seq'), "[('No PC', 'pc', 1), ('T1', 'phone', 2)]");
+      await sync();
+      r = await Repo.open();
+      expect(await here(), 'No PC:pc T1:phone');
+      // o banco do PC foi refeito: o celular devolve tudo
+      await sql('DELETE FROM plays');
+      await sync();
+      expect(await sql('SELECT COUNT(*), COUNT(DISTINCT device) FROM plays'), '[(2, 2)]');
+      expect(await here(), 'No PC:pc T1:phone');
     });
 
     test('mudou nos dois lados: pergunta qual manter', () async {

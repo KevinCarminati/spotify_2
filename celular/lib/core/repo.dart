@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'cache.dart';
+import 'history.dart';
 import 'importer.dart';
 import 'link.dart';
 import 'local.dart';
@@ -36,6 +37,7 @@ class Repo extends ChangeNotifier {
   final Cache cache;
   final File _snapshot;
   final LocalData local;
+  final History history;
 
   PcLink? link; // PC pareado
   bool phoneOnly;
@@ -59,14 +61,14 @@ class Repo extends ChangeNotifier {
 
   int? syncedAt; // última atualização com o PC (segundos desde 1970)
 
-  Repo._(this.prefs, this.cache, this._snapshot, this.local, this.phoneOnly);
+  Repo._(this.prefs, this.cache, this._snapshot, this.local, this.history, this.phoneOnly);
 
   static Future<Repo> open() async {
     final prefs = await SharedPreferences.getInstance();
     final cache = await Cache.open(prefs);
     final dir = await getApplicationSupportDirectory();
     final local = await LocalData.open(File('${dir.path}/celular.json'));
-    final repo = Repo._(prefs, cache, File('${dir.path}/biblioteca.json'), local,
+    final repo = Repo._(prefs, cache, File('${dir.path}/biblioteca.json'), local, await History.open(dir, prefs),
         prefs.getString('modo') == 'celular');
     await repo._leaveOldServer();
     if (!repo.phoneOnly) repo.link = PcLink.decode(await repo._readLink());
@@ -770,6 +772,7 @@ class Repo extends ChangeNotifier {
     if (name != null) local.names[to] = name;
     if (shift != null) local.shift[to] = shift;
     await cache.renameId(from, to);
+    await history.remap(from, to);
     final s = phoneSession;
     if (s != null && (s.current == from || s.queue.contains(from))) {
       await saveSession(Session(

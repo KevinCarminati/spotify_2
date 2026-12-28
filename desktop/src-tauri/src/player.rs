@@ -3,6 +3,7 @@
 //!
 //! Consumo: parado, a thread dorme (sem verificação periódica) e a placa de som é liberada
 //! alguns segundos depois da pausa.
+use crate::history::{Heard, Meter};
 use crate::covers;
 use crate::library::Library;
 use crate::queue::{Item, Queue, Repeat};
@@ -122,6 +123,10 @@ pub struct Engine {
     tx: Sender<Cmd>,
     emit: Box<dyn Fn(Event) + Send>,
     save: Box<dyn Fn(&Saved) + Send>,
+    /// música ouvida, para o histórico; o `bool` diz se ela já terminou
+    hear: Box<dyn Fn(Heard, bool) + Send>,
+    meter: Meter,
+    counted: Instant,
     queue: Queue,
     out: Option<Output>,
     /// a música atual está carregada no `out`
@@ -145,6 +150,7 @@ impl Engine {
         saved: Saved,
         emit: Box<dyn Fn(Event) + Send>,
         save: Box<dyn Fn(&Saved) + Send>,
+        hear: Box<dyn Fn(Heard, bool) + Send>,
     ) -> Self {
         let mut queue = Queue::default();
         queue.set(saved.queue, saved.index);
@@ -155,6 +161,9 @@ impl Engine {
             tx,
             emit,
             save,
+            hear,
+            meter: Meter::default(),
+            counted: Instant::now(),
             queue,
             out: None,
             loaded: false,
@@ -183,8 +192,10 @@ impl Engine {
             } else {
                 rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
+            self.count();
             match cmd {
                 Ok(Cmd::Quit(done)) => {
+                    self.heard();
                     self.save_now();
                     self.out = None;
                     let _ = done.send(());
@@ -194,6 +205,30 @@ impl Engine {
                 Err(RecvTimeoutError::Timeout) => self.tick(),
                 Err(RecvTimeoutError::Disconnected) => return,
             }
+        }
+    }
+
+    /// Soma o tempo tocado desde a última volta. No editor de letra não conta: a mesma frase toca
+    /// muitas vezes.
+    fn count(&mut self) {
+        let now = Instant::now();
+        let step = now - std::mem::replace(&mut self.counted, now);
+        let Some(item) = self.queue.current().filter(|_| self.playing && !self.hold) else { return };
+        let (lib, duration) = (&self.lib, self.duration);
+        let old = self.meter.add(item.key, step, || {
+            let lib = lib.read().unwrap();
+            let (title, artist) = lib.tracks.get(&item.id).map(|t| (t.title.clone(), t.artist.clone())).unwrap_or_default();
+            Heard::new(item.id.clone(), title, artist, duration)
+        });
+        if let Some(h) = old {
+            (self.hear)(h, true);
+        }
+    }
+
+    /// A música acabou, foi trocada ou recomeçou.
+    fn heard(&mut self) {
+        if let Some(h) = self.meter.done() {
+            (self.hear)(h, true);
         }
     }
 
@@ -266,6 +301,7 @@ impl Engine {
 
     /// Toca a música atual; se não der, avisa e tenta as próximas.
     fn play_current(&mut self) {
+        self.heard();
         for _ in 0..self.queue.items.len() {
             let Err(e) = self.start(0.0) else {
                 self.save_now();
@@ -283,6 +319,7 @@ impl Engine {
     }
 
     fn halt(&mut self) {
+        self.heard();
         self.playing = false;
         self.unload();
         self.base = 0.0;
@@ -413,6 +450,7 @@ impl Engine {
             Cmd::Hold { on } => self.hold = on,
             Cmd::Replace { gone, keep } => {
                 let current = self.queue.current().is_some_and(|i| gone.contains(&i.id));
+                self.meter.replace(&gone, &keep);
                 for i in self.queue.items.iter_mut().filter(|i| gone.contains(&i.id)) {
                     i.id.clone_from(&keep);
                 }
@@ -490,6 +528,9 @@ impl Engine {
 
     fn save_now(&mut self) {
         self.saved_at = Instant::now();
+        if let Some(h) = self.meter.now() {
+            (self.hear)(h, false);
+        }
         (self.save)(&Saved {
             volume: self.volume,
             muted: self.muted,
@@ -607,6 +648,7 @@ mod tests {
             saved,
             Box::new(move |ev| drop(etx.send(ev))),
             Box::new(|_| {}),
+            Box::new(|_, _| {}),
         );
         std::thread::spawn(move || e.run(rx));
         let state = || loop {

@@ -7,6 +7,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:spotify2_celular/core/history.dart';
+import 'package:spotify2_celular/core/models.dart';
 import 'package:spotify2_celular/core/player.dart';
 import 'package:spotify2_celular/core/repo.dart';
 import 'package:spotify2_celular/core/text.dart';
@@ -183,6 +185,51 @@ void main() {
     await p.forget('abcdef'.split('').toSet());
     expect((p.currentTrack, p.current.value, r.phoneSession), (null, null, null));
     p.dispose();
+  });
+
+  test('histórico: conta depois de 30 s ouvidos, sem as pausas', () {
+    var t = Duration.zero;
+    final m = Meter()..clock = () => t;
+    void play(Track s, int secs) {
+      m.tick(s, true);
+      for (var i = 0; i < secs; i++) {
+        t += const Duration(seconds: 1);
+        m.tick(s, true);
+      }
+    }
+
+    const a = Track(id: 'a', title: 'T', artist: 'A', ext: 'mp3', duration: 200), b = Track(id: 'b', title: 'Curta', artist: '', ext: 'mp3', duration: 10);
+    play(a, 29);
+    expect(m.now, isNull);
+    m.tick(a, false); // pausa de uma hora
+    t += const Duration(hours: 1);
+    play(a, 1);
+    expect((m.now!.secs, m.now!.title, m.now!.device), (30.0, 'T', 'phone'));
+    final id = m.now!.id;
+    t += const Duration(hours: 5); // o Android congelou o app
+    m.tick(a, true);
+    expect((m.now!.id, m.now!.secs), (id, 42.0));
+    expect((m.done()!.id, m.done()), (id, null));
+    play(b, 8);
+    expect(m.done()!.secs, 8.0, reason: 'música curta, quase inteira');
+    play(a, 5);
+    expect(m.done(), isNull, reason: 'pulada no começo');
+  });
+
+  test('histórico: sobrevive a reabrir, a linha cortada e à troca de ID', () async {
+    var r = await open();
+    Play play(String id, String track) => Play(id: id, track: track, at: 1.8e9, secs: 40, title: 'T', artist: 'A', duration: 200);
+    await r.history.add(play('1', 'x'));
+    await r.history.add(play('1', 'x'));
+    r.history.keep(play('2', 'y'));
+    final f = File('${dir.path}/historico_novo.jsonl');
+    f.writeAsStringSync('{"id":"cort', mode: FileMode.append);
+    r = await open(fresh: false);
+    expect([for (final p in await r.history.all()) p.id], ['1', '2'], reason: 'a que tocava quando o app fechou também entra');
+    await r.history.remap('x', 'z');
+    await r.history.add(play('3', 'x'));
+    r = await open(fresh: false);
+    expect([for (final p in await r.history.all()) p.track], ['z', 'y', 'z']);
   });
 
   test('cor da capa parecida com a do PC', () async {

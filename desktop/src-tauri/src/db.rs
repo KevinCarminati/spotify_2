@@ -97,7 +97,7 @@ pub struct Done {
 }
 
 pub struct Db {
-    con: Connection,
+    pub(crate) con: Connection,
     seen: String,
     undo: Vec<Step>,
     session: String,
@@ -957,7 +957,7 @@ pub fn fingerprint(path: &Path) -> Option<(i64, String)> {
 fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
-fn new_id() -> String {
+pub fn new_id() -> String {
     hex(&rand::random::<[u8; 8]>())
 }
 pub fn seconds() -> f64 {

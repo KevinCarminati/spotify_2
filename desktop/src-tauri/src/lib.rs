@@ -5,6 +5,7 @@ mod editor;
 #[cfg(feature = "inspecao")]
 mod inspecao;
 mod library;
+mod history;
 mod link;
 mod lrclib;
 mod lyrics;
@@ -37,7 +38,7 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use track::Track;
 
-/// Nome provisório: ao decidir o definitivo, trocar aqui e em tauri.conf.json.
+/// O mesmo nome está em tauri.conf.json.
 pub const APP_NAME: &str = "Gambify";
 
 type Lib = Arc<RwLock<Library>>;
@@ -762,6 +763,7 @@ fn check_files(app: &AppHandle) {
 
 enum Task {
     Session(Saved),
+    Heard(history::Heard, bool),
     Stop(Sender<()>),
 }
 
@@ -776,6 +778,11 @@ fn watch(app: AppHandle, jobs: Receiver<Task>) {
                 let json = session_json(&s, &core.lib.read().unwrap());
                 if let Err(e) = with_db(&core, |db| db.save_session(json)) {
                     eprintln!("sessão: {e}");
+                }
+            }
+            Ok(Task::Heard(h, done)) => {
+                if let Err(e) = with_db(&core, |db| db.hear(&h, done)) {
+                    eprintln!("{e}");
                 }
             }
             Ok(Task::Stop(done)) => {
@@ -1123,8 +1130,13 @@ fn open_database(dir: &std::path::Path) -> (Option<Db>, Option<String>) {
         return (None, None);
     }
     match Db::open(&file) {
-        Ok(db) => {
+        Ok(mut db) => {
             let why = db.backup(&dir.join("backup")).err();
+            if why.is_none() {
+                if let Err(e) = db.open_history() {
+                    eprintln!("{e}");
+                }
+            }
             (Some(db), why.map(|e| format!("só leitura: a cópia de segurança do banco falhou ({e})")))
         }
         Err(e) => {
@@ -1225,6 +1237,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     start_link(app.handle(), &dir, lib.clone());
 
     let handle = app.handle().clone();
+    let plays = jobs.clone();
     let engine = Engine::new(
         lib,
         tx,
@@ -1234,6 +1247,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             write_saved(&dir, s);
             let _ = jobs.send(Task::Session(s.clone()));
         }),
+        Box::new(move |h, done| drop(plays.send(Task::Heard(h, done)))),
     );
     std::thread::Builder::new().name("audio".into()).spawn(move || engine.run(rx))?;
     let handle = app.handle().clone();

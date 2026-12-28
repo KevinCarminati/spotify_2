@@ -2,6 +2,7 @@
 //! letras nos dois sentidos, corrigir nomes, mudar playlists e apagar. Nada além disso: tudo é por
 //! ID, só mexe em músicas do banco, e o que ele manda é conferido antes de entrar.
 use crate::db::{fingerprint, seconds, Change, Db, Rename, Res};
+use crate::history::{Heard, PAGE};
 use crate::library::Library;
 use crate::link::{Link, Orders, Progress};
 use crate::track::{is_audio, norm, Track};
@@ -173,6 +174,17 @@ async fn route(link: &Link, host: Arc<dyn Host>, parts: &[&str], req: Request<In
                 h.changed(vec![]);
             }
             ok(json!({ "applied": count }))
+        }
+        (Method::POST, ["v1", "plays"]) => {
+            #[derive(Deserialize)]
+            struct Ask {
+                db: String,
+                since: i64,
+                plays: Vec<Heard>,
+            }
+            let ask: Ask = read(req).await?;
+            let t = with(h, |db| db.trade(&ask.db, ask.since, &ask.plays, PAGE))?;
+            ok(serde_json::to_value(t).map_err(|e| bad(&e.to_string()))?)
         }
         (Method::GET, ["v1", "tracks", id, "file"]) => {
             let from = range_start(&req)?;
