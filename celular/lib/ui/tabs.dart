@@ -38,6 +38,56 @@ class _TabTitle extends StatelessWidget {
       );
 }
 
+/// Como o [ListenableBuilder], mas numa aba escondida espera ela aparecer para redesenhar.
+class SeenBuilder extends StatefulWidget {
+  final Listenable listenable;
+  final TransitionBuilder builder;
+  const SeenBuilder({super.key, required this.listenable, required this.builder});
+  @override
+  State<SeenBuilder> createState() => _SeenBuilderState();
+}
+
+class _SeenBuilderState extends State<SeenBuilder> {
+  Widget? _child;
+  bool _changed = true, _seen = true;
+
+  void _change() {
+    _changed = true;
+    if (_seen) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.listenable.addListener(_change);
+  }
+
+  @override
+  void didUpdateWidget(SeenBuilder old) {
+    super.didUpdateWidget(old);
+    old.listenable.removeListener(_change);
+    widget.listenable.addListener(_change);
+    _changed = true;
+  }
+
+  @override
+  void dispose() {
+    widget.listenable.removeListener(_change);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _seen = Visibility.of(context); // o IndexedStack das abas esconde as outras com Visibility
+    if (_child == null || (_changed && _seen)) {
+      final make = widget.builder;
+      _child = Builder(builder: (context) => make(context, null));
+      _changed = false;
+    }
+    return _child!;
+  }
+}
+
 // ------------------------------------------------------------------ Início
 class HomeTab extends StatelessWidget {
   const HomeTab({super.key});
@@ -52,7 +102,7 @@ class HomeTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
+    return SeenBuilder(
       listenable: Listenable.merge([repo, player.current]),
       builder: (context, _) {
         final fav = repo.favorites;
@@ -206,7 +256,7 @@ class _SearchTabState extends State<SearchTab> {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
+    return SeenBuilder(
       listenable: repo,
       builder: (context, _) {
         final words = fold(_ctrl.text).split(' ').where((w) => w.isNotEmpty).toList();
@@ -268,26 +318,27 @@ class _SearchTabState extends State<SearchTab> {
   Widget _results(List<String> words) {
     bool has(String s) => words.every(s.contains);
     int rank(Track t) {
-      final s = fold(t.title);
+      final s = Folded.of(t).title;
       return s.startsWith(words.first) ? 0 : s.contains(words.first) ? 1 : 2;
     }
 
     final songs = repo.everySong;
     final artists = <String, (String, List<String>)>{};
     for (final t in songs) {
-      for (final a in artistsOf(t.artist)) {
-        final k = fold(a);
+      for (final (a, k) in Folded.of(t).artists) {
         if (has(k)) artists.putIfAbsent(k, () => (a, [])).$2.add(t.id);
       }
     }
     final people = artists.values.toList()..sort((a, b) => b.$2.length.compareTo(a.$2.length));
-    final inside = {for (final a in repo.albums) for (final id in a.ids) id: a.name};
-    final records = [for (final a in repo.albums) if (has(fold(a.name))) a];
-    final hits = [
-      for (var r = 0; r < 3; r++)
-        for (final t in songs)
-          if (has(fold('${t.title} ${t.artist} ${inside[t.id] ?? ''}')) && rank(t) == r) t
-    ];
+    final inside = {for (final a in repo.albums) for (final id in a.ids) id: a};
+    final names = {for (final a in repo.albums) a: fold(a.name)};
+    final records = [for (final a in repo.albums) if (has(names[a]!)) a];
+    final ranked = <List<Track>>[[], [], []];
+    for (final t in songs) {
+      final f = Folded.of(t);
+      if (has('${f.title} ${f.artist} ${names[inside[t.id]] ?? ''}')) ranked[rank(t)].add(t);
+    }
+    final hits = [for (final l in ranked) ...l];
     final lists = [for (final p in repo.playlists) if (has(fold(p.label))) p];
     if (people.isEmpty && hits.isEmpty && lists.isEmpty && records.isEmpty) {
       return Padding(
@@ -342,7 +393,7 @@ class LibraryTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
+    return SeenBuilder(
       listenable: Listenable.merge([repo, repo.cache, repo.syncing]),
       builder: (context, _) {
         final fav = repo.favorites;

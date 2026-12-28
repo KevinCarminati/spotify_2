@@ -59,14 +59,18 @@ class _TrackListScreenState extends State<TrackListScreen> {
 
   List<Track> _sorted(List<Track> all) {
     final out = [...all];
-    int by(String Function(Track) f, Track a, Track b) => fold(f(a)).compareTo(fold(f(b)));
+    List<Track> by(String Function(Folded) f) {
+      final keys = [for (final t in all) (f(Folded.of(t)), t)]..sort((a, b) => a.$1.compareTo(b.$1));
+      return [for (final (_, t) in keys) t];
+    }
+
     switch (_sort) {
       case _Sort.list:
         break;
       case _Sort.title:
-        out.sort((a, b) => by((t) => t.title, a, b));
+        return by((t) => t.title);
       case _Sort.artist:
-        out.sort((a, b) => by((t) => '${t.artist} ${t.title}', a, b));
+        return by((t) => '${t.artist} ${t.title}');
       case _Sort.duration:
         out.sort((a, b) => (a.duration ?? 0).compareTo(b.duration ?? 0));
       case _Sort.reversed:
@@ -146,7 +150,8 @@ class _TrackListScreenState extends State<TrackListScreen> {
           final all = repo.resolve(ids);
           final words = fold(_filter).split(' ').where((w) => w.isNotEmpty).toList();
           final sorted = _sorted(all);
-          final shown = [for (final t in sorted) if (words.every(fold('${t.title} ${t.artist}').contains)) t];
+          bool has(Folded t) => words.every('${t.title} ${t.artist}'.contains);
+          final shown = words.isEmpty ? sorted : [for (final t in sorted) if (has(Folded.of(t))) t];
           final playlist = widget.library || widget.artist != null || widget.auto != null || widget.album != null || widget.loose ? null : repo.playlist(widget.id);
           final numbers = {for (final (id, n) in _album?.songs ?? const <(String, int?)>[]) id: n};
           final numbered = numbers.values.any((n) => n != null);

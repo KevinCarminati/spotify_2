@@ -372,7 +372,7 @@ class TrackTile extends StatelessWidget {
                               style: TextStyle(fontSize: 15, color: playing ? C.accent : C.fg, fontWeight: FontWeight.w500)),
                           const SizedBox(height: 2),
                           Row(children: [
-                            if (repo.cache.has(track)) const DownloadedBadge(),
+                            if (ok) const DownloadedBadge(),
                             Expanded(child: Hit(track.artistLabel, words: words, style: const TextStyle(color: C.sub, fontSize: 13))),
                           ]),
                         ]),

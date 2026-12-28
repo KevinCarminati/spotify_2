@@ -24,7 +24,45 @@ class AlbumCover extends StatelessWidget {
   }
 }
 
-/// Álbuns lado a lado, dois por linha (mais em telas largas). [note]: no lugar do artista.
+/// Quantos álbuns cabem lado a lado (dois; mais em telas largas), e a largura da capa.
+(int, double) _columns(double width) {
+  final n = (width / 190).floor().clamp(2, 6);
+  return (n, (width - 16 - n * 16) / n);
+}
+
+class _AlbumCard extends StatelessWidget {
+  final Album album;
+  final double size;
+  final String? note;
+  const _AlbumCard(this.album, {required this.size, this.note});
+
+  @override
+  Widget build(BuildContext context) => InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: () => openAlbum(context, album),
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: SizedBox(
+            width: size,
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              AlbumCover(album, size: size),
+              const SizedBox(height: 8),
+              Text(album.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 2),
+              Row(children: [
+                Flexible(
+                  child: Text(note ?? album.artist,
+                      maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.sub, fontSize: 13)),
+                ),
+                if (album.year != null) Text(' · ${album.year}', style: const TextStyle(color: C.sub, fontSize: 13)),
+              ]),
+            ]),
+          ),
+        ),
+      );
+}
+
+/// Poucos álbuns lado a lado, todos montados de uma vez. [note]: no lugar do artista.
 class AlbumGrid extends StatelessWidget {
   final List<Album> albums;
   final String Function(Album)? note;
@@ -32,36 +70,30 @@ class AlbumGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) {
-        final columns = (box.maxWidth / 190).floor().clamp(2, 6);
-        final size = (box.maxWidth - 16 - columns * 16) / columns;
+        final (_, size) = _columns(box.maxWidth);
         return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: Wrap(children: [
-            for (final a in albums)
-              InkWell(
-                borderRadius: BorderRadius.circular(10),
-                onTap: () => openAlbum(context, a),
-                child: Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: SizedBox(
-                    width: size,
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      AlbumCover(a, size: size),
-                      const SizedBox(height: 8),
-                      Text(a.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                      const SizedBox(height: 2),
-                      Row(children: [
-                        Flexible(
-                          child: Text(note?.call(a) ?? a.artist,
-                              maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: C.sub, fontSize: 13)),
-                        ),
-                        if (a.year != null) Text(' · ${a.year}', style: const TextStyle(color: C.sub, fontSize: 13)),
-                      ]),
-                    ]),
-                  ),
-                ),
-              ),
-          ]),
+          child: Wrap(children: [for (final a in albums) _AlbumCard(a, size: size, note: note?.call(a))]),
+        );
+      });
+}
+
+/// O mesmo para muitos álbuns: só monta as linhas perto da tela, para não abrir todas as capas.
+class _SliverAlbums extends StatelessWidget {
+  final List<Album> albums;
+  const _SliverAlbums(this.albums);
+
+  @override
+  Widget build(BuildContext context) => SliverLayoutBuilder(builder: (context, box) {
+        final (n, size) = _columns(box.crossAxisExtent);
+        return SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          sliver: SliverList.builder(
+            itemCount: (albums.length / n).ceil(),
+            itemBuilder: (context, row) => Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              for (final a in albums.skip(row * n).take(n)) _AlbumCard(a, size: size),
+            ]),
+          ),
         );
       });
 }
@@ -142,8 +174,8 @@ class _AlbumsScreenState extends State<AlbumsScreen> {
           final from = repo.phoneOnly ? 'Os álbuns são definidos no PC.' : 'Os álbuns são definidos no PC e chegam ao sincronizar.';
           return Scaffold(
             appBar: AppBar(backgroundColor: C.bg),
-            body: ListView(padding: const EdgeInsets.only(bottom: 24), children: [
-              Padding(
+            body: CustomScrollView(slivers: [
+              SliverToBoxAdapter(child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   const Text('Álbuns', style: TextStyle(fontSize: 27, fontWeight: FontWeight.w700)),
@@ -154,9 +186,9 @@ class _AlbumsScreenState extends State<AlbumsScreen> {
                           : '${plural(all.length, 'álbum', 'álbuns')} · ${plural(inside, 'música', 'músicas')}',
                       style: const TextStyle(color: C.sub, height: 1.4)),
                 ]),
-              ),
+              )),
               if (all.isNotEmpty) ...[
-                SingleChildScrollView(
+                SliverToBoxAdapter(child: SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
                   child: Row(spacing: 8, children: [
@@ -166,11 +198,11 @@ class _AlbumsScreenState extends State<AlbumsScreen> {
                         setState(() => _by = b);
                       }),
                   ]),
-                ),
-                AlbumGrid(big),
-                if (one.isNotEmpty) ...[const SectionTitle('Com uma música só'), AlbumGrid(one)],
+                )),
+                _SliverAlbums(big),
+                if (one.isNotEmpty) ...[const SliverToBoxAdapter(child: SectionTitle('Com uma música só')), _SliverAlbums(one)],
                 if (loose > 0)
-                  Container(
+                  SliverToBoxAdapter(child: Container(
                     margin: const EdgeInsets.fromLTRB(16, 20, 16, 0),
                     padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
                     decoration: BoxDecoration(color: C.card, borderRadius: BorderRadius.circular(10)),
@@ -185,8 +217,9 @@ class _AlbumsScreenState extends State<AlbumsScreen> {
                       const SizedBox(width: 10),
                       Pill('Ver', onTap: () => openLoose(context)),
                     ]),
-                  ),
+                  )),
               ],
+              const SliverToBoxAdapter(child: SizedBox(height: 24)),
             ]),
           );
         },

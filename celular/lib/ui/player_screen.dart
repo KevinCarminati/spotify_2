@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../app.dart';
@@ -28,12 +30,34 @@ void openPlayer(BuildContext context) => openOver(context, const PlayerScreen())
 
 /// Posição da música atual (atualizada várias vezes por segundo).
 /// Usa a posição do handler (que, com a sessão restaurada e ainda não carregada, é o tempo
-/// salvo) a cada aviso do player.
-Stream<Duration> positionStream() async* {
-  yield player.position;
-  yield* player.player
-      .createPositionStream(minPeriod: const Duration(milliseconds: 200), maxPeriod: const Duration(milliseconds: 200))
-      .map((_) => player.position);
+/// salvo) a cada aviso do player. Com o app fora da tela, para: o relógio gastaria bateria à toa.
+Stream<Duration> positionStream() {
+  late final StreamController<Duration> out;
+  StreamSubscription<Duration>? clock;
+  AppLifecycleListener? life;
+  void start() {
+    out.add(player.position); // ao voltar para a tela, já no lugar certo
+    clock ??= player.player
+        .createPositionStream(minPeriod: const Duration(milliseconds: 200), maxPeriod: const Duration(milliseconds: 200))
+        .listen((_) => out.add(player.position));
+  }
+
+  void stop() {
+    clock?.cancel();
+    clock = null;
+  }
+
+  out = StreamController(
+    onListen: () {
+      life = AppLifecycleListener(onShow: start, onHide: stop);
+      start();
+    },
+    onCancel: () {
+      life?.dispose();
+      stop();
+    },
+  );
+  return out.stream;
 }
 
 Duration trackDuration(Track t) =>

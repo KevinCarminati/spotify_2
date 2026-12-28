@@ -78,6 +78,7 @@ class Repo extends ChangeNotifier {
     await repo._leaveOldServer();
     if (!repo.phoneOnly) repo.link = PcLink.decode(await repo._readLink());
     if (!repo.phoneOnly) await repo._loadSnapshot();
+    await repo._loadSession();
     repo._rebuild();
     repo.history.seen.addListener(repo.notifyListeners);
     unawaited(repo.history.refresh()); // sem atrasar a abertura
@@ -245,7 +246,7 @@ class Repo extends ChangeNotifier {
   /// Músicas que o artista fez ou de que participou.
   List<String> songsOf(String artist) {
     final key = fold(artist);
-    return [for (final t in everySong) if (artistsOf(t.artist).any((a) => fold(a) == key)) t.id];
+    return [for (final t in everySong) if (Folded.of(t).artists.any((a) => a.$2 == key)) t.id];
   }
 
   // -------------------------------------------------------------- conexão
@@ -999,19 +1000,64 @@ class Repo extends ChangeNotifier {
   }
 
   // -------------------------------------------------------------- sessão
-  Session? get phoneSession {
-    final raw = prefs.getString('sessao');
-    if (raw == null) return null;
-    try {
-      return Session.fromJson(jsonDecode(raw) as Map<String, dynamic>);
-    } catch (_) {
-      return null;
+  // A posição é guardada a cada 5 s, e a fila pode ter milhares de músicas: por isso ela fica num
+  // arquivo próprio, gravado só quando muda. 'sessao', nas preferências, leva o resto e diz de qual
+  // gravação da fila é ('fila').
+  Session? _session;
+  List<String>? _savedQueue; // a fila que está no arquivo
+  int _queueStamp = 0;
+  Future<void> _savingSession = Future.value();
+  File get _queueFile => File('${_snapshot.parent.path}/fila.json');
+
+  Session? get phoneSession => _session;
+
+  Future<void> _loadSession() async {
+    Map<String, dynamic>? read(String? raw) {
+      try {
+        return raw == null ? null : jsonDecode(raw) as Map<String, dynamic>;
+      } catch (_) {
+        return null;
+      }
     }
+
+    final small = read(prefs.getString('sessao'));
+    if (small == null) return;
+    if (small['queue'] != null) {
+      _session = Session.fromJson(small); // de antes de a fila ter um arquivo
+      return;
+    }
+    final file = read(await _queueFile.readAsString().then<String?>((s) => s, onError: (_) => null));
+    if (file == null) return;
+    // o app foi encerrado entre as duas gravações: vale o arquivo, que está completo
+    final same = small['fila'] == file['fila'];
+    _session = Session.fromJson(same ? {...small, 'queue': file['queue']} : file);
+    _savedQueue = _session!.queue;
+    _queueStamp = file['fila'] as int? ?? 0;
   }
 
-  Future<void> saveSession(Session s) => prefs.setString('sessao', jsonEncode(s.toJson()));
+  Future<void> _afterSession(Future<void> Function() f) => _savingSession =
+      _savingSession.then((_) => f()).catchError((Object e) => Log.write('não foi possível guardar a sessão', e));
 
-  Future<void> clearSession() => prefs.remove('sessao');
+  Future<void> saveSession(Session s) {
+    _session = s;
+    return _afterSession(() async {
+      final small = s.toJson()..remove('queue');
+      if (!listEquals(s.queue, _savedQueue)) {
+        final stamp = max(_queueStamp + 1, DateTime.now().millisecondsSinceEpoch);
+        final tmp = File('${_queueFile.path}.tmp');
+        await tmp.writeAsString(jsonEncode({...s.toJson(), 'fila': stamp}), flush: true);
+        await tmp.rename(_queueFile.path);
+        _savedQueue = s.queue;
+        _queueStamp = stamp;
+      }
+      await prefs.setString('sessao', jsonEncode({...small, 'fila': _queueStamp}));
+    });
+  }
+
+  Future<void> clearSession() {
+    _session = null;
+    return _afterSession(() => prefs.remove('sessao'));
+  }
 
   /// A sessão do PC é mais nova que a do celular e está numa música que dá para tocar.
   bool get pcSessionIsNewer {

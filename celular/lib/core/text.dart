@@ -1,6 +1,8 @@
 /// Texto para comparar e para separar os artistas (mesmas regras de `desktop/src/Artists.tsx`).
 library;
 
+import 'models.dart';
+
 const _groups = {
   'a': 'áàâãäåā', 'e': 'éèêëē', 'i': 'íìîïī', 'o': 'óòôõöøō', 'u': 'úùûüū', 'c': 'çć', 'n': 'ñń', 'y': 'ýÿ', 's': 'šś', 'z': 'žźż',
 };
@@ -42,6 +44,20 @@ List<String> artistsOf(String text) => [
       for (final (name, _) in splitArtists(text))
         if (name.replaceAll(RegExp(r'[\s,;]'), '').isNotEmpty) name
     ];
+
+/// Os textos de uma música já prontos para comparar. Ficam guardados com ela: quando o nome muda, a
+/// [Track] é outra, e eles são feitos de novo.
+class Folded {
+  final String title, artist;
+  final List<(String, String)> artists; // nome e nome para comparar
+  Folded._(Track t)
+      : title = fold(t.title),
+        artist = fold(t.artist),
+        artists = [for (final a in artistsOf(t.artist)) (a, fold(a))];
+
+  static final _made = Expando<Folded>();
+  static Folded of(Track t) => _made[t] ??= Folded._(t);
+}
 
 /// Artista e título limpos para virar nome de arquivo no PC, ou o motivo da recusa. Mesmas
 /// regras de `file_name` em `desktop/src-tauri/src/track.rs`.
