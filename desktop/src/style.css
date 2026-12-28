@@ -8,9 +8,9 @@
   --text: #f5f5f5;
   --soft: #ababab;
   --dim: #858585;
-  --accent: #9d7bff;
-  --accent-up: #b39aff;
-  --ink: #120726;
+  --accent: #8ecbff;
+  --accent-up: #b3dcff;
+  --ink: #06182a;
   --red: #e2604f;
   --tint: 60 60 60;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -143,11 +143,11 @@ svg { flex: none; }
 /* arrastar: as linhas deslizam para abrir espaço */
 .rows[data-moving] .row { transition: transform 0.16s var(--ease); }
 .gap { position: absolute; inset: 0 0 auto; height: 56px; padding: 4px 0; }
-.gap::before { content: ""; display: block; height: 100%; border-radius: 8px; border: 1.5px dashed var(--accent); background: rgb(157 123 255 / 0.08); }
+.gap::before { content: ""; display: block; height: 100%; border-radius: 8px; border: 1.5px dashed var(--accent); background: rgb(142 203 255 / 0.08); }
 [data-dragging], [data-dragging] * { cursor: grabbing !important; }
 [data-dragging] .row { pointer-events: none; }
 .ghost { position: fixed; left: 0; top: 0; z-index: 30; max-width: 320px; padding: 8px 14px; border-radius: 8px; background: var(--accent); color: var(--ink); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; box-shadow: 0 8px 24px #000a; }
-.list[data-over] { background: rgb(157 123 255 / 0.16); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.list[data-over] { background: rgb(142 203 255 / 0.16); box-shadow: inset 0 0 0 1.5px var(--accent); }
 
 .menu { position: fixed; z-index: 40; min-width: 210px; max-width: 300px; padding: 5px; border-radius: 10px; background: var(--raised); box-shadow: 0 12px 32px #000a, 0 0 0 1px var(--line); animation: pop 0.12s var(--ease); }
 .menu .items { max-height: min(420px, 60vh); overflow-y: auto; }
@@ -217,7 +217,7 @@ dialog input:focus-visible { outline: 0; box-shadow: inset 0 0 0 1.5px var(--acc
 
 .toast { position: fixed; left: 50%; bottom: 104px; max-width: 520px; padding: 11px 18px; border-radius: 10px; background: var(--text); color: #141414; translate: -50% 12px; display: flex; align-items: center; gap: 14px; opacity: 0; pointer-events: none; transition: opacity 0.2s, translate 0.2s var(--ease); z-index: 20; }
 .toast[data-show] { opacity: 1; translate: -50% 0; pointer-events: auto; }
-.toast button { font-weight: 700; color: #5b35c9; white-space: nowrap; }
+.toast button { font-weight: 700; color: #0b5a96; white-space: nowrap; }
 .toast button:hover { text-decoration: underline; }
 
 @media (max-width: 1080px) {

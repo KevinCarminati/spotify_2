@@ -170,6 +170,15 @@ void main() {
     await back(); // o voltar cancela a escolha, sem sair da tela
     expect((selection.value, find.text('HYAENA').evaluate().length), (null, 1));
 
+    // tocar uma música achada pela busca: a fila segue com a playlist inteira
+    await tap(find.byTooltip('Buscar nesta lista'));
+    await tester.enterText(find.byType(TextField).hitTestable(), 'hyaena');
+    await wait();
+    expect(find.byType(TrackTile).hitTestable().evaluate().length, 1);
+    await tap(find.byType(TrackTile));
+    expect('${player.currentTrack!.id}: ${player.upcoming.map((e) => e.$2.id).join(' ')}', 't7: t5 t0 t3');
+    await tap(find.byTooltip('Fechar a busca'));
+
     // menu da música e editar nome
     await tap(find.byTooltip('Mais opções').at(1));
     await shot('07-menu');
@@ -269,6 +278,12 @@ void main() {
     await tap(find.text('Buscar'));
     await tester.enterText(find.byType(TextField).hitTestable(), 'juíce');
     await shot('16-busca');
+    final hit = find.byType(TrackTile).hitTestable().first;
+    final id = tester.widget<TrackTile>(hit).track.id;
+    await tap(hit);
+    final lib = repo.library, at = lib.indexOf(id);
+    expect((player.currentTrack!.id, player.source, player.items.map((t) => t.id).join()), (id, 'Todas as músicas', repo.resolve(lib).map((t) => t.id).join()));
+    expect(player.upcoming.length, player.shuffle ? player.items.length - 1 : repo.resolve(lib.sublist(at + 1)).length);
     expect(find.text('Artistas'), findsOneWidget);
     await tester.enterText(find.byType(TextField).hitTestable(), 'xyz');
     await wait();

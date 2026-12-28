@@ -43,10 +43,8 @@ class _TrackListScreenState extends State<TrackListScreen> {
           ? repo.songsOf(widget.artist!)
           : repo.playlist(widget.id)?.tracks ?? const [];
 
-  List<Track> _shown(List<Track> all, List<String> words) {
-    final out = words.isEmpty
-        ? [...all]
-        : [for (final t in all) if (words.every(fold('${t.title} ${t.artist}').contains)) t];
+  List<Track> _sorted(List<Track> all) {
+    final out = [...all];
     int by(String Function(Track) f, Track a, Track b) => fold(f(a)).compareTo(fold(f(b)));
     switch (_sort) {
       case _Sort.list:
@@ -126,7 +124,8 @@ class _TrackListScreenState extends State<TrackListScreen> {
           final ids = _ids;
           final all = repo.resolve(ids);
           final words = fold(_filter).split(' ').where((w) => w.isNotEmpty).toList();
-          final shown = _shown(all, words);
+          final sorted = _sorted(all);
+          final shown = [for (final t in sorted) if (words.every(fold('${t.title} ${t.artist}').contains)) t];
           final playlist = widget.library || widget.artist != null ? null : repo.playlist(widget.id);
           return Scaffold(
             body: CustomScrollView(slivers: [
@@ -167,7 +166,8 @@ class _TrackListScreenState extends State<TrackListScreen> {
                     track: shown[i],
                     words: words,
                     inList: playlist?.id,
-                    onTap: () => player.playList(shown, i, source: playlist?.label ?? widget.title),
+                    // escolhida pela busca, a fila segue com a lista inteira
+                    onTap: () => player.playList(sorted, sorted.indexOf(shown[i]), source: playlist?.label ?? widget.title),
                   ),
                 ),
                 if (shown.isEmpty)

@@ -246,6 +246,13 @@ class _SearchTabState extends State<SearchTab> {
     );
   }
 
+  /// Toca a música e segue por "Todas as músicas".
+  void _play(Track t) {
+    final all = repo.library.contains(t.id); // senão, só está em alguma playlist
+    final list = all ? repo.resolve(repo.library) : repo.everySong;
+    player.playList(list, list.indexWhere((x) => x.id == t.id), source: all ? 'Todas as músicas' : 'Busca');
+  }
+
   Widget _results(List<String> words) {
     bool has(String s) => words.every(s.contains);
     int rank(Track t) {
@@ -307,7 +314,7 @@ class _SearchTabState extends State<SearchTab> {
       SliverList.builder(
         itemCount: hits.length,
         itemBuilder: (context, i) =>
-            TrackTile(track: hits[i], words: words, onTap: () => player.playList(hits, i, source: 'Busca')),
+            TrackTile(track: hits[i], words: words, onTap: () => _play(hits[i])),
       ),
       const SliverToBoxAdapter(child: SizedBox(height: 24)),
     ]);

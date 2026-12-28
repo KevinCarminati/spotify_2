@@ -10,7 +10,7 @@ const ROW = 56;
 const SONGS = 5; // quantas aparecem antes de "Ver todas"
 const CARDS = 6;
 
-/** Músicas numa área que rola. Só desenha as visíveis. Tocar uma põe todas na fila. */
+/** Músicas numa área que rola. Só desenha as visíveis. */
 function Songs({ tracks, words, scroller }: { tracks: Track[]; words: string[]; scroller: React.RefObject<HTMLElement | null> }) {
   const s = useValue(state);
   const box = useRef<HTMLDivElement>(null);
@@ -30,11 +30,11 @@ function Songs({ tracks, words, scroller }: { tracks: Track[]; words: string[]; 
         return (
           <div key={t.id} className="row hit" role="button" tabIndex={0} data-current={t.id === s.id || undefined} data-missing={t.missing || undefined}
             title={t.missing ? "Arquivo não encontrado" : undefined} style={{ transform: `translateY(${v.start - top}px)` }}
-            onDoubleClick={() => playFrom(tracks, t)}
-            onContextMenu={(e) => menu.set({ x: e.clientX, y: e.clientY, items: songMenu([t], () => playFrom(tracks, t)) })}
+            onDoubleClick={() => playFrom(t)}
+            onContextMenu={(e) => menu.set({ x: e.clientX, y: e.clientY, items: songMenu([t], () => playFrom(t)) })}
             onKeyDown={(e) => {
               const to = e.key === "ArrowDown" ? e.currentTarget.nextElementSibling : e.key === "ArrowUp" ? e.currentTarget.previousElementSibling : null;
-              if (e.key === "Enter") playFrom(tracks, t);
+              if (e.key === "Enter") playFrom(t);
               if (e.key.startsWith("Arrow") && !e.ctrlKey) e.preventDefault();
               (to as HTMLElement | null)?.focus();
             }}>
@@ -48,11 +48,14 @@ function Songs({ tracks, words, scroller }: { tracks: Track[]; words: string[]; 
   );
 }
 
-function playFrom(tracks: Track[], t: Track | undefined) {
+/** Toca a música e segue por "Todas as músicas". */
+function playFrom(t: Track | undefined) {
   if (!t) return;
   if (t.missing) return notify("O arquivo desta música não foi encontrado.");
-  const ok = tracks.filter((x) => !x.missing);
-  send({ cmd: "play", ids: ok.map((x) => x.id), start: ok.indexOf(t), view: "busca" });
+  const lib = library.get();
+  const inLibrary = lib.order.includes(t.id); // senão, só está em alguma playlist
+  const ids = (inLibrary ? lib.order : everySong(lib).map((x) => x.id)).filter((id) => lib.tracks.get(id)?.missing === false);
+  send({ cmd: "play", ids, start: Math.max(0, ids.indexOf(t.id)), view: inLibrary ? "biblioteca" : "busca" });
 }
 
 function Cards({ title, items }: { title: string; items: { key: string; art: ReactNode; name: ReactNode; count: number; open: () => void }[] }) {
@@ -121,7 +124,7 @@ export function Search({ covered, onView }: { covered: boolean; onView: (id: str
           onChange={(e) => change(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Escape") change("");
-            if (e.key === "Enter") playFrom(found?.tracks ?? [], found?.tracks.find((t) => !t.missing));
+            if (e.key === "Enter") playFrom(found?.tracks.find((t) => !t.missing));
             if (e.key === "ArrowDown") {
               e.preventDefault();
               scroller.current!.querySelector<HTMLElement>(".row")?.focus();

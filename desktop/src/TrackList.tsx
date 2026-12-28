@@ -138,14 +138,9 @@ export function TrackList({ view, artist, onView, covered }: { view: string; art
   }, [ids, lib.tracks]);
   const favs = useMemo(() => new Set(lib.playlists.find((p) => p.favorites)?.tracks), [lib.playlists]);
 
-  const rows = useMemo(() => {
-    const words = plain(query).split(/\s+/).filter(Boolean);
+  /** a lista inteira, na ordem da tela */
+  const sorted = useMemo(() => {
     let out = all;
-    if (words.length)
-      out = out.filter(({ t }) => {
-        const hay = plain(`${t.artist} ${t.title} ${t.num}`);
-        return words.every((w) => hay.includes(w));
-      });
     if (sort?.by === "num") out = [...out].reverse();
     else if (sort) {
       const cmp = new Intl.Collator("pt-BR", { numeric: true, sensitivity: "base" }).compare;
@@ -154,7 +149,16 @@ export function TrackList({ view, artist, onView, covered }: { view: string; art
         (sort.desc ? -1 : 1));
     }
     return out;
-  }, [all, query, sort]);
+  }, [all, sort]);
+  /** o que a busca deixa na tela */
+  const rows = useMemo(() => {
+    const words = plain(query).split(/\s+/).filter(Boolean);
+    if (!words.length) return sorted;
+    return sorted.filter(({ t }) => {
+      const hay = plain(`${t.artist} ${t.title} ${t.num}`);
+      return words.every((w) => hay.includes(w));
+    });
+  }, [sorted, query]);
   const canMove = !!playlist && !query && !sort;
 
   /** o que aparece na tela: durante o arrasto, as outras músicas com um vão (null) onde vai cair */
@@ -185,13 +189,15 @@ export function TrackList({ view, artist, onView, covered }: { view: string; art
 
   const total = all.reduce((n, l) => n + l.t.duration, 0);
   const here = s.view === view;
-  const play = (line: Line | undefined) => {
+  /** Toca a partir de uma música. Escolhida pela busca, a fila segue com a lista inteira. */
+  const play = (line: Line | undefined, list = sorted) => {
     if (!line) return;
     if (line.t.missing) return notify("O arquivo desta música não foi encontrado.");
-    const ok = rows.filter((l) => !l.t.missing);
+    const ok = list.filter((l) => !l.t.missing);
     send({ cmd: "play", ids: ok.map((l) => l.t.id), start: Math.max(0, ok.indexOf(line)), view });
   };
-  const playAll = () => play(rows.find((l) => !l.t.missing));
+  const first = () => rows.find((l) => !l.t.missing);
+  const playAll = () => play(first(), rows); // o botão grande toca só o que está na tela
   const picked = () => rows.filter((l) => sel.keys.has(l.key));
   const idsOf = (lines: Line[]) => lines.map((l) => l.t.id);
   const only = (l: Line) => setSel({ keys: new Set([l.key]), last: l.key });
@@ -412,7 +418,7 @@ export function TrackList({ view, artist, onView, covered }: { view: string; art
     const ok = rows.filter((l) => !l.t.missing);
     if (!ok.length) return;
     if (!s.shuffle) send({ cmd: "shuffle" });
-    play(ok[Math.floor(Math.random() * ok.length)]);
+    play(ok[Math.floor(Math.random() * ok.length)], rows);
   };
   const title = artist !== undefined ? artist : isLibrary ? "Todas as músicas" : favorites ? "Favoritas" : playlist?.name ?? "";
   const playingHere = here && s.playing;
@@ -462,7 +468,7 @@ export function TrackList({ view, artist, onView, covered }: { view: string; art
                 onChange={(e) => (setQuery(e.target.value), scroller.current?.scrollTo(0, 0))}
                 onKeyDown={(e) => {
                   if (e.key === "Escape") setQuery("");
-                  if (e.key === "Enter") playAll();
+                  if (e.key === "Enter") play(first());
                 }} />
               {query && <button title="Limpar" onClick={() => setQuery("")}><X size={15} /></button>}
             </label>

@@ -7,7 +7,7 @@ import 'core/repo.dart';
 late final Repo repo;
 late final PlayerHandler player;
 
-/// Cores (as mesmas do app novo do PC: violeta sobre cinza-escuro neutro).
+/// Cores (as mesmas do app novo do PC: azul gelo sobre cinza-escuro neutro).
 class C {
   static const bg = Color(0xFF121212);
   static const surface = Color(0xFF1F1F1F);
@@ -16,8 +16,8 @@ class C {
   static const fg = Color(0xFFF5F5F5);
   static const sub = Color(0xFFABABAB);
   static const dim = Color(0xFF858585);
-  static const accent = Color(0xFF9D7BFF);
-  static const ink = Color(0xFF120726); // texto sobre o violeta
+  static const accent = Color(0xFF8ECBFF);
+  static const ink = Color(0xFF06182A); // texto sobre o azul
   static const red = Color(0xFFE2604F); // favoritas
   static const danger = Color(0xFFFF8A7A);
 }
@@ -52,7 +52,7 @@ ThemeData buildTheme() {
     snackBarTheme: const SnackBarThemeData(
       backgroundColor: C.fg,
       contentTextStyle: TextStyle(color: Color(0xFF141414)),
-      actionTextColor: Color(0xFF5B35C9),
+      actionTextColor: Color(0xFF0B5A96),
       behavior: SnackBarBehavior.floating,
     ),
     progressIndicatorTheme:

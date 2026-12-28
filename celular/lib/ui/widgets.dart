@@ -10,7 +10,7 @@ import '../core/tint.dart';
 import 'edit_lists.dart';
 import 'nav.dart';
 
-/// Logo do app: disco violeta com equalizador (o mesmo desenho do PC).
+/// Logo do app: disco azul com equalizador (o mesmo desenho do PC).
 class Logo extends StatelessWidget {
   final double size;
   const Logo({super.key, this.size = 64});
@@ -189,7 +189,7 @@ class _TintState extends State<Tint> {
 Color darkTint(Color c, [double amount = 0.42]) => Color.lerp(const Color(0xFF0E0E0E), c, amount)!;
 
 // ---------------------------------------------------------------- textos
-/// Destaca em violeta o trecho procurado.
+/// Destaca em azul o trecho procurado.
 class Hit extends StatelessWidget {
   final String text;
   final List<String> words; // já sem acento e em minúsculas
@@ -413,7 +413,7 @@ class ListRow extends StatelessWidget {
       );
 }
 
-/// Botão em forma de pílula; [on] = ligado (violeta).
+/// Botão em forma de pílula; [on] = ligado (azul).
 class Pill extends StatelessWidget {
   final String text;
   final Widget? leading;
