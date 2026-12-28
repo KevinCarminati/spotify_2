@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen, FolderPlus, QrCode, X } from "lucide-react";
+import { EqualizerSetting, FadeSetting } from "./Equalizer";
 import { useEffect, useState, type ReactNode } from "react";
 import { askForget, FindButton, searchNote, useLoose } from "./Albums";
 import { usePhoneSettings } from "./Phone";
@@ -27,7 +28,7 @@ function when(sec: number) {
   return `${date}, ${d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
 }
 
-function Line({ title, note, children }: { title: ReactNode; note?: ReactNode; children?: ReactNode }) {
+export function Line({ title, note, children }: { title: ReactNode; note?: ReactNode; children?: ReactNode }) {
   return (
     <div className="setting">
       <div><p>{title}</p>{note && <p className="note">{note}</p>}</div>
@@ -144,6 +145,8 @@ export function Settings({ covered }: { covered: boolean }) {
         <section aria-labelledby="s-reproducao">
           <h2 id="s-reproducao">Reprodução</h2>
           <Leveling />
+          <FadeSetting />
+          <EqualizerSetting />
         </section>
         <AlbumSettings />
         <section aria-labelledby="s-letras">

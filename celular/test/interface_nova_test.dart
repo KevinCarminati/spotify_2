@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:spotify2_celular/core/autos.dart';
+import 'package:spotify2_celular/core/equalizer.dart';
 import 'package:spotify2_celular/core/history.dart';
 import 'package:spotify2_celular/core/models.dart';
 import 'package:spotify2_celular/core/month.dart';
@@ -268,6 +269,42 @@ void main() {
     r = await open(fresh: false);
     expect(r.tracks['a']!.lufs, -8.0, reason: 'a medida fica ao esquecer o PC');
     p.dispose();
+  });
+
+  test('equalizador: vem desligado, vale nas faixas do aparelho, volta ao original e lembra', () async {
+    final r = await open();
+    var p = PlayerHandler(r);
+    Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 60));
+    await p.playList(r.resolve('ab'.split('')), 0);
+    await settle();
+    var fake = audio.last!;
+    expect((p.equalizer.value.on, fake.equalizer, fake.volume), (false, false, 1.0));
+    await p.setEqualizer(p.equalizer.value.pick('Mais grave'));
+    expect((fake.equalizer, fake.gains.first, fake.gains.last), (true, 6.0, 0.0));
+    expect(fake.gains[1], inExclusiveRange(3.0, 6.0), reason: '125 Hz fica entre 60 e 230');
+    expect(fake.volume, closeTo(0.501, 0.001), reason: '6 dB de folga para não distorcer');
+    await p.setEqualizer(p.equalizer.value.move(4, 12), keep: false);
+    expect(fake.gains.last, 10, reason: 'o máximo deste aparelho');
+    await p.setEqualizer(p.equalizer.value);
+    final mine = p.equalizer.value.bands;
+    await p.setEqualizer(p.equalizer.value.pick('Normal'));
+    expect((fake.gains.every((g) => g == 0), fake.volume), (true, 1.0), reason: 'como foi gravado');
+    await p.setEqualizer(p.equalizer.value.pick(null));
+    expect(p.equalizer.value.bands, mine, reason: '"Do meu jeito" volta');
+    await p.setEqualizer(p.equalizer.value.turn(false));
+    expect((fake.equalizer, fake.gains.every((g) => g == 0), fake.volume), (false, true, 1.0));
+    await p.setEqualizer(p.equalizer.value.turn(true));
+    p.dispose();
+
+    p = PlayerHandler(await open(fresh: false)); // reabriu o app
+    expect((p.equalizer.value.on, p.equalizer.value.preset, p.equalizer.value.bands.join()), (true, null, mine.join()));
+    await p.playList(r.resolve(['a']), 0);
+    await settle();
+    fake = audio.last!;
+    expect((fake.equalizer, fake.gains.first, fake.gains.last), (true, 6.0, 10.0), reason: 'vale já na primeira música');
+    p.dispose();
+    await r.prefs.setString('equalizador', '{"ligado":true,"ajuste":"Que não existe"}');
+    expect((Equalizer.read(r.prefs).on, Equalizer.read(r.prefs).bands), (false, Equalizer.flat));
   });
 
   test('álbuns: capa só onde falta, resto intacto ao esquecer o PC', () async {

@@ -29,6 +29,9 @@ pub struct Track {
     /// álbum escrito no arquivo
     #[serde(skip)]
     pub tags: Option<Tags>,
+    /// álbum definido no app, e o número da faixa; vale mais que o do arquivo
+    #[serde(skip)]
+    pub album: Option<(String, Option<u32>)>,
 }
 
 impl Track {
@@ -41,7 +44,18 @@ impl Track {
     pub fn known(id: String, path: PathBuf, missing: bool) -> Self {
         let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let (num, artist, title) = parse_name(&stem);
-        Track { id, path, num, title, artist, duration: 0.0, cover: false, missing, scanned: false, loudness: None, art: None, tags: None }
+        Track { id, path, num, title, artist, duration: 0.0, cover: false, missing, scanned: false, loudness: None, art: None, tags: None, album: None }
+    }
+
+    /// `next` é a continuação desta no mesmo álbum? Sem o número das faixas, vale a ordem em que tocam.
+    pub fn leads_to(&self, next: &Track, shuffle: bool) -> bool {
+        let place = |t: &Track| match (&t.album, &t.tags) {
+            (Some((id, n)), _) => Some((id.clone(), *n)),
+            (None, Some(g)) => Some((format!("arquivo:{}|{}", g.album.to_lowercase(), g.artist.to_lowercase()), g.n)),
+            _ => None,
+        };
+        let (Some((a, n)), Some((b, m))) = (place(self), place(next)) else { return false };
+        a == b && n.zip(m).map_or(!shuffle, |(n, m)| m == n + 1)
     }
 
     pub fn order_key(&self) -> (u64, String) {
@@ -131,6 +145,24 @@ mod tests {
             let (from, to) = line.split_once('\t').unwrap();
             assert_eq!(norm(Path::new(from)), to);
         }
+    }
+
+    #[test]
+    fn continuacao_do_album() {
+        let t = |album: Option<(&str, Option<u32>)>, tag: Option<(&str, Option<u32>)>| {
+            let mut t = Track::known("x".into(), "a.mp3".into(), false);
+            t.album = album.map(|(a, n)| (a.into(), n));
+            t.tags = tag.map(|(a, n)| Tags { album: a.into(), artist: "Z".into(), year: None, n });
+            t
+        };
+        let tag = |a, n| t(None, Some((a, n)));
+        assert!(tag("GNX", Some(3)).leads_to(&tag("gnx", Some(4)), true));
+        assert!(!tag("GNX", Some(3)).leads_to(&tag("GNX", Some(5)), false), "pulou uma faixa");
+        assert!(!tag("GNX", Some(1)).leads_to(&tag("DAMN", Some(2)), false));
+        let hand = |n| t(Some(("id1", n)), Some(("GNX", Some(9))));
+        assert!(hand(Some(1)).leads_to(&hand(Some(2)), false), "vale o que foi definido no app");
+        assert!(hand(None).leads_to(&hand(None), false) && !hand(None).leads_to(&hand(None), true));
+        assert!(!t(None, None).leads_to(&t(None, None), false), "sem álbum, não há continuação");
     }
 
     #[test]

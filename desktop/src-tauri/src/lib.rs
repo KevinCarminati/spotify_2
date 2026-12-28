@@ -6,6 +6,8 @@ mod db;
 mod finder;
 mod web;
 mod editor;
+mod equalizer;
+mod fade;
 #[cfg(feature = "inspecao")]
 mod inspecao;
 mod library;
@@ -572,11 +574,40 @@ struct Prefs {
     level: bool,
     /// o celular está com essa opção ligada: as medidas dele saem daqui
     phone_level: bool,
+    /// transição suave e equalizador
+    sound: Sound,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Sound {
+    fade: bool,
+    /// segundos de transição
+    secs: f64,
+    eq: bool,
+    /// nome do ajuste pronto (Equalizer.tsx); "" = o do usuário
+    preset: String,
+    /// o que está valendo, em dB por faixa
+    bands: [f32; equalizer::BANDS],
+    /// o último ajuste feito à mão, para voltar a ele
+    mine: Option<[f32; equalizer::BANDS]>,
+}
+
+impl Default for Sound {
+    fn default() -> Self {
+        Sound { fade: false, secs: 6.0, eq: false, preset: "Normal".into(), bands: Default::default(), mine: None }
+    }
+}
+
+impl Sound {
+    fn fade(&self) -> f64 {
+        if self.fade { self.secs.clamp(1.0, 12.0) } else { 0.0 }
+    }
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { lyrics_search: "manual".into(), translation: String::new(), folders: None, subfolders: true, phone_folder: None, distinct: HashSet::new(), level: false, phone_level: false }
+        Prefs { lyrics_search: "manual".into(), translation: String::new(), folders: None, subfolders: true, phone_folder: None, distinct: HashSet::new(), level: false, phone_level: false, sound: Sound::default() }
     }
 }
 
@@ -630,6 +661,28 @@ fn set_prefs(app: AppHandle, core: tauri::State<Core>, prefs: Prefs) -> Res<()> 
         find_lyrics(&app, id);
     }
     save_prefs(&core.dir, &all)
+}
+
+/// `keep`: false enquanto o usuário ainda arrasta, para ouvir sem gravar a cada passo.
+#[tauri::command]
+fn set_sound(core: tauri::State<Core>, sound: Sound, keep: bool) -> Res<()> {
+    core.send(Cmd::Fade { secs: sound.fade() });
+    core.send(Cmd::Equalizer { on: sound.eq, bands: sound.bands });
+    if !keep {
+        return Ok(());
+    }
+    let all = {
+        let mut p = core.prefs.write().unwrap();
+        p.sound = sound;
+        p.clone()
+    };
+    save_prefs(&core.dir, &all)
+}
+
+/// Quanto o ajuste muda cada frequência, para desenhar a curva.
+#[tauri::command]
+fn equalizer_curve(bands: [f32; equalizer::BANDS]) -> Vec<f32> {
+    equalizer::curve(bands, 80)
 }
 
 fn save_prefs(dir: &std::path::Path, prefs: &Prefs) -> Res<()> {
@@ -1547,7 +1600,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let saved = read_saved(&dir, &lib, session);
     let (jobs, todo) = channel();
     let (measure, wake) = channel();
-    let leveling = prefs.level;
+    let (leveling, sound) = (prefs.level, prefs.sound.clone());
     let lib = Arc::new(RwLock::new(lib));
     let (tx, rx) = channel();
     app.manage(Core {
@@ -1604,6 +1657,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Box::new(move |h, done| drop(plays.send(Task::Heard(h, done)))),
     );
     engine.leveling = leveling;
+    engine.fade = sound.fade();
+    engine.equalizer.set(sound.eq, sound.bands);
     std::thread::Builder::new().name("audio".into()).spawn(move || engine.run(rx))?;
     let handle = app.handle().clone();
     std::thread::spawn(move || {
@@ -1658,7 +1713,7 @@ pub fn run() {
             let _ = jobs.lock().unwrap().send((ctx.app_handle().clone(), req.uri().clone(), responder));
         })
         .invoke_handler(tauri::generate_handler![
-            load, player, heard, heard_stats, cover_color, read_only, edit, undo, rescan, add_files, prefs, set_prefs, level_progress,
+            load, player, heard, heard_stats, cover_color, read_only, edit, undo, rescan, add_files, prefs, set_prefs, set_sound, equalizer_curve, level_progress,
             albums, album_set, album_remove, album_art_pick, album_art_test, album_art_drop,
             album_search, album_search_start, album_search_stop, album_search_save, album_search_drop, album_forget,
             lyrics_of, lyrics_search, lyrics_use, lyrics_write, lyrics_pick, fullscreen, mini::mini, mini::mini_pin, mini::mini_drag,

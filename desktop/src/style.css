@@ -686,3 +686,26 @@ h2 + .found-album { border-top: 0; }
 .mini .rail { border-radius: 0; background: #ffffff38; }
 .mini-volume { position: absolute; left: 50%; top: 50%; translate: -50% -50%; padding: 5px 12px; border-radius: 8px; background: var(--text); color: #141414; font-weight: 600; font-variant-numeric: tabular-nums; opacity: 0; transition: opacity 0.15s; pointer-events: none; }
 .mini-volume[data-show] { opacity: 1; }
+
+/* ---------------------------------------------------------------- transição e equalizador */
+.setting.below { min-height: 0; padding-top: 0; border-top: 0; }
+.seconds { display: flex; align-items: center; gap: 14px; max-width: 420px; }
+.seconds b { min-width: 34px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.seconds .fill { background: var(--accent); }
+.seconds .knob { opacity: 1; }
+.equal { transition: opacity 0.15s; }
+.equal[data-off] { opacity: 0.5; }
+.presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.presets button { padding: 6px 12px; border-radius: 99px; background: #ffffff14; font-size: 13px; }
+.presets button:hover { background: #ffffff24; }
+.presets button[aria-pressed="true"] { background: var(--accent); color: var(--ink); font-weight: 600; }
+.bands { position: relative; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin-bottom: 8px; padding: 10px 0 8px; border-radius: 10px; background: #ffffff0a; }
+.bands > svg { position: absolute; left: 0; top: 34px; width: 100%; height: 150px; pointer-events: none; }
+.bands line { stroke: #ffffff24; stroke-dasharray: 4 5; vector-effect: non-scaling-stroke; }
+.bands polyline { fill: none; stroke: var(--accent); stroke-opacity: 0.55; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.band { position: relative; display: grid; justify-items: center; gap: 4px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.band :is(b, small) { height: 20px; font-size: 12px; font-weight: 600; }
+.band small { color: var(--soft); font-weight: 400; }
+.band input { appearance: none; writing-mode: vertical-lr; direction: rtl; width: 28px; height: 150px; margin: 0; background: none; cursor: pointer; border-radius: 6px; }
+.band input::-webkit-slider-runnable-track { width: 4px; height: 100%; border-radius: 2px; background: #ffffff24; }
+.band input::-webkit-slider-thumb { appearance: none; width: 18px; height: 10px; margin: 0 -7px; border-radius: 5px; background: var(--accent); }

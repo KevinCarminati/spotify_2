@@ -6,6 +6,7 @@ import '../core/cache.dart';
 import '../core/log.dart';
 import 'add_music.dart';
 import 'connect.dart';
+import 'equalizer.dart';
 import 'sync_sheet.dart';
 
 /// Configurações do app do celular: conexão com o PC e músicas guardadas no celular.
@@ -150,6 +151,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
               },
               title: const Text('Nivelar o volume'),
               subtitle: Text(_levelNote(), style: const TextStyle(color: C.sub)),
+            ),
+            ValueListenableBuilder(
+              valueListenable: player.equalizer,
+              builder: (context, eq, _) => ListTile(
+                title: const Text('Equalizador'),
+                subtitle: Text(eq.on ? eq.label : 'Desligado', style: const TextStyle(color: C.sub)),
+                trailing: const Icon(Icons.chevron_right, color: C.sub),
+                onTap: () => openEqualizer(context),
+              ),
             ),
 
             // ---------------------------------------------------------- Letras

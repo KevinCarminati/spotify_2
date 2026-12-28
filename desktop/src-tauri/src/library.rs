@@ -100,12 +100,14 @@ impl Library {
         let mut lib = Library { folder, ..Default::default() };
         let mut added = HashMap::new();
         let mut art = db.album_art().unwrap_or_default();
+        let mut album = db.album_songs().unwrap_or_default();
         let mut loudness = db.loudness().unwrap_or_default(); // sem a tabela: nada medido
         for (id, path, when) in db.tracks()? {
             let here = listed.contains(&crate::track::norm(&path)) || path.is_file();
             let mut t = Track::known(id.clone(), path, !here);
             t.loudness = loudness.remove(&id);
             t.art = art.remove(&id);
+            t.album = album.remove(&id);
             if let Some(o) = old.and_then(|l| l.tracks.get(&id)).filter(|o| o.path == t.path && o.scanned) {
                 (t.duration, t.cover, t.scanned) = (o.duration, o.cover, !t.missing);
                 t.tags.clone_from(&o.tags);

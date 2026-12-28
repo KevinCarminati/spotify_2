@@ -30,6 +30,9 @@ class FakePlayer extends AudioPlayerPlatform {
   final _events = StreamController<PlaybackEventMessage>.broadcast();
   var _pos = Duration.zero;
   var volume = 1.0;
+  var equalizer = false;
+  final gains = <double>[0, 0, 0, 0, 0, 0]; // um aparelho com seis faixas, diferentes das do app
+  static const centers = [31.0, 125.0, 500.0, 2000.0, 8000.0, 16000.0];
   var _index = 0, count = 0; // lugar na lista do tocador, e quantas há nela
   static const total = Duration(minutes: 3);
 
@@ -88,6 +91,25 @@ class FakePlayer extends AudioPlayerPlatform {
     volume = r.volume;
     return SetVolumeResponse();
   }
+  @override
+  Future<AudioEffectSetEnabledResponse> audioEffectSetEnabled(AudioEffectSetEnabledRequest r) async {
+    equalizer = r.enabled;
+    return AudioEffectSetEnabledResponse();
+  }
+
+  @override
+  Future<AndroidEqualizerGetParametersResponse> androidEqualizerGetParameters(AndroidEqualizerGetParametersRequest r) async =>
+      AndroidEqualizerGetParametersResponse(
+          parameters: AndroidEqualizerParametersMessage(minDecibels: -10, maxDecibels: 10, bands: [
+        for (final (i, hz) in centers.indexed)
+          AndroidEqualizerBandMessage(index: i, lowerFrequency: hz * 0.7, upperFrequency: hz * 1.4, centerFrequency: hz, gain: gains[i]),
+      ]));
+  @override
+  Future<AndroidEqualizerBandSetGainResponse> androidEqualizerBandSetGain(AndroidEqualizerBandSetGainRequest r) async {
+    gains[r.bandIndex] = r.gain;
+    return AndroidEqualizerBandSetGainResponse();
+  }
+
   @override
   Future<SetSpeedResponse> setSpeed(SetSpeedRequest r) async => SetSpeedResponse();
   @override

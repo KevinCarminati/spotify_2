@@ -101,7 +101,7 @@ impl Db {
         Ok(all)
     }
     /// música → (álbum, faixa)
-    fn album_songs(&self) -> Res<HashMap<String, (String, Option<u32>)>> {
+    pub fn album_songs(&self) -> Res<HashMap<String, (String, Option<u32>)>> {
         let mut st = self.con.prepare_cached("SELECT track_id, album_id, n FROM album_tracks").map_err(text)?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))).map_err(text)?.collect::<Result<_, _>>();
         rows.map_err(text)

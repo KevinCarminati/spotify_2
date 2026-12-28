@@ -6,6 +6,7 @@ import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 
+import 'equalizer.dart';
 import 'history.dart';
 import 'log.dart';
 import 'models.dart';
@@ -15,7 +16,8 @@ import 'repo.dart';
 /// aparecem na notificação, na tela de bloqueio e respondem aos botões do fone.
 class PlayerHandler extends BaseAudioHandler with SeekHandler {
   final Repo repo;
-  final AudioPlayer player = AudioPlayer();
+  final _effect = AndroidEqualizer();
+  late final AudioPlayer player = AudioPlayer(audioPipeline: AudioPipeline(androidAudioEffects: [_effect]));
 
   List<Track> items = []; // fila na ordem da lista
   List<int> order = []; // ordem de reprodução (índices de items); embaralhada no aleatório
@@ -44,6 +46,11 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   final Meter meter = Meter();
 
   PlayerHandler(this.repo) {
+    unawaited(_effect.parameters.then((p) {
+      _device = p; // o Android só diz quais são as faixas dele depois de carregar uma música
+      return _applyEqualizer();
+    }));
+    unawaited(_applyEqualizer());
     player.playbackEventStream.listen((_) => _broadcast(), onError: (Object e, StackTrace st) {
       Log.write('erro do player (${currentTrack?.id})', e, st);
       errors.add('Erro ao tocar: $e');
@@ -101,7 +108,35 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   /// Acerta o volume para a música atual. Desligado (ou sem a medida): o volume de sempre.
   Future<void> applyLevel() {
     final lufs = repo.leveling ? currentTrack?.lufs : null;
-    return player.setVolume(lufs == null ? 1 : pow(10, min(0, _target - lufs) / 20).toDouble());
+    final level = lufs == null ? 1.0 : pow(10, min(0, _target - lufs) / 20).toDouble();
+    return player.setVolume(level * equalizer.value.room);
+  }
+
+  // ------------------------------------------------ equalizador
+  late final ValueNotifier<Equalizer> equalizer = ValueNotifier(Equalizer.read(repo.prefs));
+  AndroidEqualizerParameters? _device;
+
+  /// Muda o som na hora. [keep]: false enquanto o dedo arrasta; só o fim é gravado.
+  Future<void> setEqualizer(Equalizer e, {bool keep = true}) async {
+    equalizer.value = e;
+    if (keep) await e.save(repo.prefs);
+    await _applyEqualizer();
+  }
+
+  Future<void> _applyEqualizer() async {
+    final e = equalizer.value;
+    try {
+      await applyLevel(); // antes de aumentar uma faixa, abre espaço para ela
+      await _effect.setEnabled(e.on);
+      final d = _device;
+      if (d == null) return;
+      for (final band in d.bands) {
+        if (!identical(e, equalizer.value)) return; // já há um ajuste mais novo
+        await band.setGain(e.on ? e.at(band.centerFrequency).clamp(d.minDecibels, d.maxDecibels) : 0);
+      }
+    } catch (err) {
+      Log.write('equalizador', err);
+    }
   }
 
   // ------------------------------------------------ troca sem pausa

@@ -481,6 +481,15 @@ void main() {
     await tester.drag(find.byType(Scrollable).last, const Offset(0, -200));
     await tap(find.text('Nivelar o volume'));
     await shot('39-nivelar');
+    await tap(find.text('Equalizador'));
+    await tap(find.text('Grave e agudo'));
+    await shot('44-equalizador');
+    await tester.drag(find.byType(Slider).at(2), const Offset(0, -60));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Do meu jeito'), findsOneWidget);
+    expect(player.equalizer.value.bands[2], greaterThan(0));
+    await shot('45-equalizador-meu');
+    await back();
     await tester.drag(find.byType(Scrollable).last, const Offset(0, -1500));
     await shot('23-configuracoes-fim');
     await tester.pumpWidget(const SizedBox());

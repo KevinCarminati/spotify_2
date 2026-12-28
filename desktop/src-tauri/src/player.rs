@@ -5,10 +5,13 @@
 //! alguns segundos depois da pausa.
 use crate::history::{Heard, Meter};
 use crate::covers;
+use crate::equalizer::{Equalized, Equalizer, BANDS};
+use crate::fade::{Faded, Leave};
 use crate::loudness::{Level, Leveled};
 use crate::library::Library;
 use crate::mp4;
 use crate::queue::{Item, Queue, Repeat};
+use rodio::mixer::{mixer, Mixer};
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player as Sink, Source};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -22,6 +25,9 @@ const RELEASE_AFTER: Duration = Duration::from_secs(5);
 const SAVE_EVERY: Duration = Duration::from_secs(10);
 /// quanto antes do fim a próxima música é aberta, para entrar sem pausa
 const AHEAD: f64 = 10.0;
+/// a transição ocupa no máximo esta parte de cada música
+const FADE_PART: f64 = 1.0 / 6.0;
+const FADE_MIN: f64 = 0.5;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase")]
@@ -47,6 +53,11 @@ pub enum Cmd {
     /// Nivelar o volume entre as músicas (Configurações).
     #[serde(skip)]
     Level { on: bool },
+    /// Transição suave, em segundos; 0 = desligada.
+    #[serde(skip)]
+    Fade { secs: f64 },
+    #[serde(skip)]
+    Equalizer { on: bool, bands: [f32; BANDS] },
     /// Repetidas que saíram: `keep` toma o lugar delas na fila.
     #[serde(skip)]
     Replace { gone: Vec<String>, keep: String },
@@ -122,7 +133,17 @@ impl Default for Saved {
 
 struct Output {
     sink: Sink,
+    /// na transição, a música que está acabando
+    leaving: Option<Sink>,
+    /// onde as músicas se juntam, antes do equalizador
+    mixer: Mixer,
     _device: MixerDeviceSink,
+}
+
+impl Output {
+    fn sinks(&self) -> impl Iterator<Item = &Sink> {
+        std::iter::once(&self.sink).chain(&self.leaving)
+    }
 }
 
 pub struct Engine {
@@ -140,7 +161,7 @@ pub struct Engine {
     loaded: bool,
     playing: bool,
     /// a próxima, já na fila da placa de som, a duração e o ajuste de volume dela
-    ahead: Option<(Item, f64, Level)>,
+    ahead: Option<(Item, f64, Level, Leave)>,
     /// não abriu: quem avisa é a troca normal
     skip_ahead: Option<u32>,
     /// posição em que a música foi carregada (o rodio conta a partir daí)
@@ -152,6 +173,11 @@ pub struct Engine {
     pub leveling: bool,
     /// ajuste da música carregada
     level: Level,
+    /// transição suave, em segundos; 0 = desligada
+    pub fade: f64,
+    /// para a música carregada sair aos poucos
+    leave: Leave,
+    pub equalizer: Equalizer,
     view: String,
     paused_at: Instant,
     saved_at: Instant,
@@ -191,6 +217,9 @@ impl Engine {
             muted: saved.muted,
             leveling: false,
             level: Level::new(1.0),
+            fade: 0.0,
+            leave: Leave::default(),
+            equalizer: Equalizer::default(),
             view: saved.view,
             paused_at: Instant::now(),
             saved_at: Instant::now(),
@@ -271,8 +300,64 @@ impl Engine {
             if self.saved_at.elapsed() > SAVE_EVERY {
                 self.save_now();
             }
-            self.look_ahead();
+            if let Some(o) = self.out.as_mut().filter(|o| o.leaving.as_ref().is_some_and(|s| s.empty())) {
+                o.leaving = None;
+            }
+            if !self.blend() {
+                self.look_ahead();
+            }
         }
+    }
+
+    // ------------------------------------------------------------- transição suave
+    /// Perto do fim, começa a próxima por cima da atual. false: esta troca é a sem pausa.
+    fn blend(&mut self) -> bool {
+        if self.fade <= 0.0 || self.ahead.is_some() || self.hold || !self.loaded || self.duration <= 0.0 {
+            return false;
+        }
+        let Some((next, path, length)) = self.queue.peek().filter(|i| self.skip_ahead != Some(i.key)).and_then(|next| {
+            let now = self.queue.current()?;
+            let lib = self.lib.read().unwrap();
+            let (a, b) = (lib.tracks.get(&now.id)?, lib.tracks.get(&next.id)?);
+            // repetindo a mesma, ou seguindo o álbum: uma música foi feita para emendar na outra
+            let apart = now.key != next.key && !a.leads_to(b, self.queue.shuffle);
+            apart.then(|| (next.clone(), b.path.clone(), b.duration))
+        }) else { return false };
+        let short = if length > 0.0 { length.min(self.duration) } else { self.duration };
+        let time = self.fade.min(short * FADE_PART);
+        if time < FADE_MIN {
+            return false;
+        }
+        let left = self.duration - self.pos();
+        if left > time {
+            return true; // ainda não é hora
+        }
+        let Ok((source, duration)) = open(&path, 0.0) else {
+            self.skip_ahead = Some(next.key); // quem avisa é a troca normal
+            return false;
+        };
+        let left = left.max(0.05);
+        let old = std::mem::take(&mut self.leave);
+        let (level, gain) = (Level::new(self.level_of(&next.id)), self.gain());
+        let out = self.out.as_mut().unwrap();
+        let sink = Sink::connect_new(&out.mixer);
+        sink.set_volume(gain);
+        sink.append(Leveled::new(Faded::new(source, left, self.leave.clone()), level.clone()));
+        old.after(left);
+        out.leaving = Some(std::mem::replace(&mut out.sink, sink));
+        self.level = level;
+        self.passed(duration);
+        true
+    }
+
+    /// A fila acompanha: a próxima já está tocando.
+    fn passed(&mut self, duration: f64) {
+        self.heard();
+        self.queue.next(true, false);
+        (self.duration, self.base) = (duration, 0.0);
+        self.save_now();
+        self.emit_state();
+        self.emit_queue();
     }
 
     // ------------------------------------------------------------- troca sem pausa
@@ -286,8 +371,9 @@ impl Engine {
         match path.map(|p| open(&p, 0.0)) {
             Some(Ok((source, duration))) => {
                 let level = Level::new(self.level_of(&next.id));
-                self.out.as_ref().unwrap().sink.append(Leveled::new(source, level.clone()));
-                self.ahead = Some((next, duration, level));
+                let leave = Leave::default();
+                self.out.as_ref().unwrap().sink.append(Leveled::new(Faded::new(source, 0.0, leave.clone()), level.clone()));
+                self.ahead = Some((next, duration, level, leave));
             }
             _ => self.skip_ahead = Some(next.key),
         }
@@ -298,14 +384,10 @@ impl Engine {
         if self.ahead.is_none() || self.out.as_ref().is_none_or(|o| o.sink.len() > 1) {
             return;
         }
-        let (_, duration, level) = self.ahead.take().unwrap();
+        let (_, duration, level, leave) = self.ahead.take().unwrap();
         self.level = level;
-        self.heard();
-        self.queue.next(true, false);
-        (self.duration, self.base) = (duration, 0.0);
-        self.save_now();
-        self.emit_state();
-        self.emit_queue();
+        self.leave = leave;
+        self.passed(duration);
     }
 
     /// A fila mudou depois de a próxima ser aberta: recarrega a atual do mesmo ponto, sem ela.
@@ -354,7 +436,7 @@ impl Engine {
         if let Some(i) = self.queue.current() {
             self.level.set(self.level_of(&i.id));
         }
-        if let Some((i, _, level)) = &self.ahead {
+        if let Some((i, _, level, _)) = &self.ahead {
             level.set(self.level_of(&i.id));
         }
     }
@@ -378,15 +460,19 @@ impl Engine {
                 .and_then(|b| b.open_stream())
                 .map_err(|e| format!("nenhuma saída de som disponível ({e})"))?;
             device.log_on_drop(false);
-            self.out = Some(Output { sink: Sink::connect_new(device.mixer()), _device: device });
+            let (mixer, all) = mixer(device.config().channel_count(), device.config().sample_rate());
+            device.mixer().add(Equalized::new(all, self.equalizer.clone()));
+            self.out = Some(Output { sink: Sink::connect_new(&mixer), leaving: None, mixer, _device: device });
         }
         let gain = self.gain();
         self.level = Level::new(self.queue.current().map_or(1.0, |i| self.level_of(&i.id)));
+        self.leave = Leave::default();
         let out = self.out.as_mut().unwrap();
+        out.leaving = None;
         // um Sink novo a cada música: trocar e avançar não esperam a anterior esvaziar
-        out.sink = Sink::connect_new(out._device.mixer());
+        out.sink = Sink::connect_new(&out.mixer);
         out.sink.set_volume(gain);
-        out.sink.append(Leveled::new(source, self.level.clone()));
+        out.sink.append(Leveled::new(Faded::new(source, 0.0, self.leave.clone()), self.level.clone()));
         (self.ahead, self.skip_ahead) = (None, None);
         self.duration = duration;
         self.base = pos;
@@ -437,7 +523,7 @@ impl Engine {
             return;
         }
         if self.loaded && self.out.is_some() {
-            self.out.as_ref().unwrap().sink.play();
+            self.out.as_ref().unwrap().sinks().for_each(Sink::play);
             self.playing = true;
         } else if let Err(e) = self.start(self.base) {
             (self.emit)(Event::Error(format!("Não deu para tocar: {e}")));
@@ -449,7 +535,7 @@ impl Engine {
             return;
         }
         if let Some(o) = &self.out {
-            o.sink.pause();
+            o.sinks().for_each(Sink::pause);
         }
         self.playing = false;
         self.paused_at = Instant::now();
@@ -548,6 +634,8 @@ impl Engine {
                 self.leveling = on;
                 self.apply_level();
             }
+            Cmd::Fade { secs } => self.fade = secs,
+            Cmd::Equalizer { on, bands } => return self.equalizer.set(on, bands),
             Cmd::Replace { gone, keep } => {
                 let current = self.queue.current().is_some_and(|i| gone.contains(&i.id));
                 self.meter.replace(&gone, &keep);
@@ -597,7 +685,7 @@ impl Engine {
 
     fn apply_gain(&self) {
         if let Some(o) = &self.out {
-            o.sink.set_volume(self.gain());
+            o.sinks().for_each(|s| s.set_volume(self.gain()));
         }
     }
 
@@ -841,6 +929,27 @@ mod tests {
         tx.send(Cmd::Toggle).unwrap();
         let r = state();
         assert!(r.playing && (r.pos - s.pos).abs() < 0.2, "volta do mesmo ponto: {r:?}");
+        // com transição: a próxima entra antes de a atual acabar, e pausar para as duas
+        tx.send(Cmd::Equalizer { on: true, bands: [6.0, 0.0, 0.0, 0.0, 3.0] }).unwrap();
+        tx.send(Cmd::Fade { secs: 12.0 }).unwrap();
+        state();
+        let ids = ["mp3", "flac"].map(String::from).to_vec();
+        tx.send(Cmd::Play { ids, start: 0, view: "x".into() }).unwrap();
+        state();
+        tx.send(Cmd::Seek { pos: 7.0 }).unwrap();
+        let t = Instant::now();
+        assert_eq!(state().id.as_deref(), Some("mp3"));
+        let s = state();
+        let took = t.elapsed().as_secs_f64();
+        assert_eq!((s.id.as_deref(), s.playing), (Some("flac"), true));
+        let want = 3.0 - 10.0 * FADE_PART; // a música tem 10 s: a transição é mais curta que a pedida
+        assert!((took - want).abs() < 0.35, "começou em {took} s, esperado {want}");
+        std::thread::sleep(Duration::from_millis(500));
+        tx.send(Cmd::Pause).unwrap();
+        let s = state();
+        assert!(!s.playing && (0.3..0.9).contains(&s.pos), "{s:?}");
+        tx.send(Cmd::Toggle).unwrap();
+        assert!(state().playing);
         let (q, w) = mpsc::channel();
         tx.send(Cmd::Quit(q)).unwrap();
         w.recv_timeout(Duration::from_secs(3)).unwrap();
