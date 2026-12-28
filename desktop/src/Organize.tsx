@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Pause, Pencil, Play } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Art } from "./Art";
-import { ask, attempt, fmt, library, naming, notify, plural, renameSongs, send, state, useValue, type NewName } from "./store";
+import { ask, attempt, fmt, library, naming, notify, plural, renameSongs, send, state, usePart, useValue, type NewName } from "./store";
 
 type Copy = { id: string; quality: string; size: number; file: string; lists: string[]; lyrics: boolean };
 type Group = { sure: boolean; why: string; items: Copy[] };
@@ -145,7 +145,7 @@ export function Organize({ covered }: { covered: boolean }) {
 
 function Twin({ copy, group, stays, onKeep }: { copy: Copy; group: string; stays: boolean; onKeep: () => void }) {
   const t = useValue(library).tracks.get(copy.id);
-  const s = useValue(state);
+  const s = { id: usePart(state, (s) => s.id), playing: usePart(state, (s) => s.playing) };
   if (!t) return null;
   const playing = s.playing && s.id === t.id;
   const where = [copy.lists.length ? `Em ${and(copy.lists)}` : "Em nenhuma playlist", copy.lyrics && "com letra"];

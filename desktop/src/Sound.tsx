@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Art, tone } from "./Art";
 import { month, MONTHS, startOf, time, type Move, type Song, type Span } from "./month";
 import { songMenu } from "./songMenu";
-import { attempt, capital, createList, library, menu, notify, send, showArtist, state, useValue } from "./store";
+import { attempt, capital, createList, library, menu, notify, send, showArtist, state, usePart, useValue } from "./store";
 
 const TOP = 5;
 const LIST = 25; // quantas entram na playlist do mês
@@ -31,7 +31,7 @@ function useColor(song: Song | undefined) {
 
 export function Sound({ covered, onView }: { covered: boolean; onView: (id: string) => void }) {
   const lib = useValue(library);
-  const playing = useValue(state).id;
+  const playing = usePart(state, (s) => s.id);
   const today = new Date();
   const [at, setAt] = useState({ y: today.getFullYear(), m: today.getMonth() });
   const [got, setGot] = useState<{ y: number; m: number; span: Span } | null>(null);

@@ -17,7 +17,7 @@ import { LyricsSearch } from "./LyricsSearch";
 import { Organize } from "./Organize";
 import { Pair, SyncDialog, watchPhone } from "./Phone";
 import {
-  ask, defining, drag, editing, FAVORITES, lastPlace, library, lyricsAt, lyricsSearch, menu, naming, over, overKey, pairing, rescan, searching, send, showLyrics, state, syncing, toast, undo, useValue,
+  ask, defining, drag, editing, FAVORITES, lastPlace, library, lyricsAt, lyricsSearch, menu, naming, over, overKey, pairing, rescan, searching, send, showLyrics, state, syncing, toast, undo, usePart, useValue,
 } from "./store";
 import { Sound } from "./Sound";
 import { TrackList } from "./TrackList";
@@ -35,7 +35,7 @@ function useSaved<T>(key: string, initial: T) {
 
 /** Tinge o fundo com a cor da capa (ou com o tom da música, se ela não tiver capa). */
 function useTint() {
-  const id = useValue(state).id;
+  const id = usePart(state, (s) => s.id);
   const track = useValue(library).tracks.get(id ?? "");
   const cover = track && (track.art ?? track.cover);
   useEffect(() => {

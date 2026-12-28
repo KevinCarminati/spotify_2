@@ -5,7 +5,7 @@ import { SomeAlbums } from "./Albums";
 import { Art } from "./Art";
 import { ArtistLinks, artistsOf, everySong, Hit } from "./Artists";
 import { songMenu } from "./songMenu";
-import { albums, fmt, library, menu, notify, plain, plural, searching, send, showArtist, state, useValue, type Track } from "./store";
+import { albums, fmt, library, menu, notify, plain, plural, searching, send, showArtist, state, usePart, useValue, type Track } from "./store";
 
 const ROW = 56;
 const SONGS = 5; // quantas aparecem antes de "Ver todas"
@@ -13,7 +13,7 @@ const CARDS = 6;
 
 /** Músicas numa área que rola. Só desenha as visíveis. */
 function Songs({ tracks, words, scroller }: { tracks: Track[]; words: string[]; scroller: React.RefObject<HTMLElement | null> }) {
-  const s = useValue(state);
+  const s = { id: usePart(state, (s) => s.id) };
   const box = useRef<HTMLDivElement>(null);
   const [top, setTop] = useState(0);
   useLayoutEffect(() => {

@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Art, type Pic } from "./Art";
 import { artistsOf, everySong } from "./Artists";
 import {
-  albums, albumSearch, albumsAgain, ask, attempt, capital, closeOver, defining, fmt, library, menu, notify, over, plain, plural, readSearch, send, showOver, state, useValue, type Album, type AlbumSearch, type Track,
+  albums, albumSearch, albumsAgain, ask, attempt, capital, closeOver, defining, fmt, library, menu, notify, over, plain, plural, readSearch, send, showOver, state, usePart, useValue, type Album, type AlbumSearch, type Track,
 } from "./store";
 import { songMenu } from "./songMenu";
 
@@ -22,7 +22,7 @@ export function useAlbums() {
     invoke<Album[]>("albums").then((a) => live && albums.set(a), () => {});
     void readSearch();
     return () => void (live = false);
-  }, [lib.tracks, lib.order, lib.playlists, again]);
+  }, [lib.order, lib.playlists, again]); // sem lib.tracks: a duração das músicas chega aos poucos
 }
 
 /** A capa do álbum: a guardada pelo app, a de uma das músicas ou o desenho. */
@@ -34,7 +34,7 @@ export function albumPic(a: Album, tracks: Map<string, Track>): Pic {
 /** `note`: no lugar do artista */
 export function AlbumGrid({ items, note }: { items: Album[]; note?: (a: Album) => string }) {
   const tracks = useValue(library).tracks;
-  const s = useValue(state);
+  const s = { playing: usePart(state, (s) => s.playing), view: usePart(state, (s) => s.view) };
   return (
     <div className="album-grid">
       {items.map((a) => (
@@ -250,7 +250,7 @@ export function askForget() {
 /** "Sem álbum": marcar várias e definir de uma vez. */
 export function Loose({ covered }: { covered: boolean }) {
   const all = useLoose();
-  const s = useValue(state);
+  const s = { id: usePart(state, (s) => s.id) };
   const [query, setQuery] = useState("");
   const [sel, setSel] = useState<Set<string>>(new Set());
   const last = useRef("");

@@ -6,7 +6,7 @@ import { autos, KINDS } from "./autos";
 import type { Item } from "./Menu";
 import { SyncButton } from "./Phone";
 import {
-  addFiles, albumSearch, askNewList, askRename, deleteList, drag, FAVORITES, library, menu, phoneOrder, plural, send, state, usePhoneOrder, useValue, type Playlist,
+  addFiles, albumSearch, askNewList, askRename, deleteList, drag, FAVORITES, library, menu, phoneOrder, plural, send, state, usePart, usePhoneOrder, useValue, type Playlist,
 } from "./store";
 
 export type Page = "search" | "albums" | "sound" | "organize" | "settings";
@@ -30,7 +30,7 @@ export function listActions(p: Playlist): Item[] {
 
 export function Sidebar({ view, onView, small, onSmall, page, onPage }: Props) {
   const { order, playlists, tracks } = useValue(library);
-  const s = useValue(state);
+  const s = { playing: usePart(state, (s) => s.playing), view: usePart(state, (s) => s.view) };
   const over = useValue(drag)?.over;
   const auto = useValue(autos);
   const finding = searchNote(useValue(albumSearch));

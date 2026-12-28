@@ -2,7 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect } from "react";
 import { everySong } from "./Artists";
-import { library, plain, state, useValue, value } from "./store";
+import { library, plain, state, usePart, useValue, value } from "./store";
 
 export type Kind = "top" | "new" | "old";
 /** `notes`: o que aparece no lugar da duração ("12 vezes", "há 4 meses") */
@@ -54,7 +54,7 @@ function build({ songs, oldest }: Stats, lib: ReturnType<typeof library.get>, no
 /** Mantém as listas em dia enquanto o app está aberto. */
 export function useAutos() {
   const lib = useValue(library);
-  const playing = useValue(state).id;
+  const playing = usePart(state, (s) => s.id);
   useEffect(() => {
     if (!lib.ready) return;
     let live = true;

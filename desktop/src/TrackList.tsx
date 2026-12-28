@@ -12,7 +12,7 @@ import { listActions } from "./Sidebar";
 import { editName, songMenu } from "./songMenu";
 import {
   addTo, albums, ask, askNewList, closeOver, defining, drag as dragging, everyTick, favorite, FAVORITES, fmt, library, menu, moveIn, notify, plain,
-  plural, removeFrom, reorder, rescan, send, showArtist, state, useValue, type Track,
+  plural, removeFrom, reorder, rescan, send, showArtist, state, usePart, useValue, type Track,
 } from "./store";
 
 const ROW = 56;
@@ -105,7 +105,10 @@ const PARTNERS = 6;
 /** Lista de músicas: a biblioteca, uma playlist, uma lista automática ou a página de um artista ou de um álbum (pelo ID). */
 export function TrackList({ view, artist, album, onView, covered }: { view: string; artist?: string; album?: string; onView: (id: string) => void; covered: boolean }) {
   const lib = useValue(library);
-  const s = useValue(state);
+  const s = {
+    id: usePart(state, (s) => s.id), playing: usePart(state, (s) => s.playing),
+    view: usePart(state, (s) => s.view), shuffle: usePart(state, (s) => s.shuffle),
+  };
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<Sort>(null);
   const [sel, setSel] = useState<{ keys: Set<string>; last: string }>({ keys: new Set(), last: "" });

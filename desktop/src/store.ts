@@ -73,6 +73,9 @@ export function value<T>(initial: T) {
 }
 type Value<T> = ReturnType<typeof value<T>>;
 export const useValue = <T,>(v: Value<T>) => useSyncExternalStore(v.subscribe, v.get);
+/** Só redesenha quando a parte escolhida muda: o player avisa também a cada passo do volume. */
+export const usePart = <T, R extends string | number | boolean | null>(v: Value<T>, part: (x: T) => R) =>
+  useSyncExternalStore(v.subscribe, () => part(v.get()));
 
 export const library = value({
   ready: false,

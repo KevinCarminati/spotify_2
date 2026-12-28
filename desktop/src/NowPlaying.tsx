@@ -1,11 +1,11 @@
 import { X } from "lucide-react";
 import { Art } from "./Art";
 import { ArtistLinks } from "./Artists";
-import { library, plural, queue, send, state, useValue } from "./store";
+import { library, plural, queue, send, state, usePart, useValue } from "./store";
 
 export function NowPlaying() {
   const { tracks } = useValue(library);
-  const s = useValue(state);
+  const s = { id: usePart(state, (s) => s.id) };
   const q = useValue(queue);
   const track = tracks.get(s.id ?? "");
   return (

@@ -7,7 +7,7 @@ import { Art } from "./Art";
 import type { Item } from "./Menu";
 import {
   ask, attempt, capital, editing, lastPlace, library, lyricsSearch, lyricsVersion, menu, notify, position, prefs, send, setPrefs,
-  showLyrics, state, useValue, type Place, type Prefs,
+  showLyrics, state, usePart, useValue, type Place, type Prefs,
 } from "./store";
 
 export type Line = { t: number | null; text: string; tr?: string };
@@ -102,7 +102,7 @@ export function confirmReplace(view: { has: boolean; edited: boolean }, save: ()
 }
 
 export function LyricsPanel({ place }: { place: Place }) {
-  const id = useValue(state).id;
+  const id = usePart(state, (s) => s.id);
   const track = useValue(library).tracks.get(id ?? "");
   const version = useValue(lyricsVersion);
   const pref = useValue(prefs);
