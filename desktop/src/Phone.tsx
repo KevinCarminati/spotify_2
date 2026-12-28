@@ -11,7 +11,7 @@ const refresh = () => invoke<LinkInfo>("link_info").then((i) => {
   else if (syncing.get() === "wait" && before?.waiting && !i.waiting) syncing.set(i.progress ? null : "late");
 }, () => linkInfo.set(null));
 
-const start = () => void attempt(invoke("link_start").then(() => syncing.set("wait")));
+export const startSync = () => void attempt(invoke("link_start").then(() => syncing.set("wait")));
 
 /** Mantém a situação do celular em dia. Devolve como parar. */
 export function watchPhone() {
@@ -59,7 +59,7 @@ export function SyncButton({ small }: { small: boolean }) {
     if (p) void attempt(invoke("link_cancel")).then(() => notify("Sincronização cancelada. A próxima continua de onde parou."));
     else if (info.waiting) void attempt(invoke("link_cancel"));
     else if (!info.phone) pairing.set(true);
-    else start();
+    else startSync();
   };
   const busy = p || info.waiting;
   const label = busy ? "Cancelar" : "Sincronizar";
@@ -94,7 +94,7 @@ export function SyncDialog({ step }: { step: "wait" | "late" | "done" }) {
         <p className="error" aria-live="polite">{step === "wait" && info?.error && `${info.error[0].toUpperCase()}${info.error.slice(1)}.`}</p>
         <div className="actions">
           <button className={step === "done" ? "solid" : "text"} onClick={close}>{step === "wait" ? "Cancelar" : "Fechar"}</button>
-          {step === "late" && <button className="solid" onClick={start}>Tentar de novo</button>}
+          {step === "late" && <button className="solid" onClick={startSync}>Tentar de novo</button>}
         </div>
       </div>
     </dialog>

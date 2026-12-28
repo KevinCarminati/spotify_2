@@ -19,7 +19,7 @@ export const time = (secs: number) => {
 };
 
 /** O nome certo é o de agora; o guardado só serve para as músicas que não existem mais. */
-function rank(plays: Heard[], tracks: Map<string, Track>, names: Map<string, Track>) {
+export function rank(plays: Heard[], tracks: Map<string, Track>, names: Map<string, Track>) {
   const songs = new Map<string, Song>();
   const artists = new Map<string, Omit<Artist, "song"> & { songs: Map<Song, number> }>();
   for (const p of plays) {
@@ -43,7 +43,7 @@ function rank(plays: Heard[], tracks: Map<string, Track>, names: Map<string, Tra
     artists: top.map(({ songs, ...a }): Artist => ({ ...a, song: [...songs].sort((x, y) => y[1] - x[1])[0][0] })),
   };
 }
-const nameKey = (t: { artist: string; title: string }) => plain(`${t.artist}|${t.title}`);
+export const nameKey = (t: { artist: string; title: string }) => plain(`${t.artist}|${t.title}`);
 
 export function month(span: Span, y: number, m: number, tracks: Map<string, Track>) {
   const names = new Map([...tracks.values()].map((t) => [nameKey(t), t]));

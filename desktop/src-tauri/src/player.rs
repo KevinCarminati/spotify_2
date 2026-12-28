@@ -53,6 +53,10 @@ pub enum Cmd {
     QueueJump { key: u32 },
     /// Editor de letra: toca esta música a partir de `pos`, sem mexer na fila se ela já estiver lá.
     Listen { id: String, pos: f64 },
+    /// Retrospectiva: toca esta música em volta, sem entrar no histórico, e guarda onde se estava.
+    Guest { id: String },
+    /// Retrospectiva fechada: volta para a música e o ponto de antes.
+    GuestEnd,
     /// Editor aberto: no fim da música, para em vez de passar para a próxima.
     Hold { on: bool },
     /// Nivelar o volume entre as músicas (Configurações).
@@ -151,6 +155,16 @@ impl Output {
     }
 }
 
+/// O que tocava antes da retrospectiva.
+struct Away {
+    queue: Queue,
+    view: String,
+    meter: Meter,
+    pos: f64,
+    duration: f64,
+    playing: bool,
+}
+
 pub struct Engine {
     lib: Arc<RwLock<Library>>,
     tx: Sender<Cmd>,
@@ -194,6 +208,7 @@ pub struct Engine {
     paused_at: Instant,
     saved_at: Instant,
     hold: bool,
+    away: Option<Away>,
 }
 
 impl Engine {
@@ -240,6 +255,7 @@ impl Engine {
             paused_at: Instant::now(),
             saved_at: Instant::now(),
             hold: false,
+            away: None,
         };
         e.duration = e.current_path().map_or(0.0, |p| covers::info(&p).duration);
         e
@@ -260,6 +276,7 @@ impl Engine {
             self.crossed(); // antes do comando: ele vale para a música que está tocando agora
             match cmd {
                 Ok(Cmd::Quit(done)) => {
+                    self.back(false);
                     self.heard();
                     self.save_now();
                     self.out = None;
@@ -281,7 +298,7 @@ impl Engine {
     fn count(&mut self) {
         let now = Instant::now();
         let step = now - std::mem::replace(&mut self.counted, now);
-        let Some(item) = self.queue.current().filter(|_| self.playing && !self.hold) else { return };
+        let Some(item) = self.queue.current().filter(|_| self.playing && !self.hold && self.away.is_none()) else { return };
         let (lib, duration) = (&self.lib, self.duration);
         let old = self.meter.add(item.key, step, || {
             let lib = lib.read().unwrap();
@@ -291,6 +308,20 @@ impl Engine {
         if let Some(h) = old {
             (self.hear)(h, true);
         }
+    }
+
+    /// Volta ao que tocava antes da retrospectiva. `resume`: continua tocando, se tocava.
+    fn back(&mut self, resume: bool) {
+        let Some(a) = self.away.take() else { return };
+        self.unload();
+        (self.queue, self.view, self.meter) = (a.queue, a.view, a.meter);
+        (self.base, self.duration, self.playing) = (a.pos, a.duration, false);
+        self.paused_at = Instant::now();
+        if a.playing && resume {
+            self.resume();
+        }
+        self.save_now();
+        self.emit_queue();
     }
 
     /// A música acabou, foi trocada ou recomeçou.
@@ -612,7 +643,28 @@ impl Engine {
 
     fn handle(&mut self, cmd: Cmd) {
         match cmd {
+            Cmd::Guest { id } => {
+                self.back(false);
+                self.save_now();
+                let (pos, duration, playing) = (self.pos(), self.duration, self.playing);
+                let mut alone = Queue::default();
+                alone.repeat = Repeat::One;
+                alone.set(vec![id], 0);
+                self.away = Some(Away {
+                    queue: std::mem::replace(&mut self.queue, alone),
+                    view: std::mem::take(&mut self.view),
+                    meter: std::mem::take(&mut self.meter),
+                    pos, duration, playing,
+                });
+                if let Err(e) = self.start(0.0) {
+                    self.back(true);
+                    (self.emit)(Event::Error(format!("Não deu para tocar a música do ano: {e}")));
+                }
+                self.emit_queue();
+            }
+            Cmd::GuestEnd => self.back(true),
             Cmd::Play { ids, start, view } => {
+                self.back(false);
                 self.queue.set(ids, start);
                 self.view = view;
                 self.play_current();
@@ -684,6 +736,7 @@ impl Engine {
                 }
             }
             Cmd::Listen { id, pos } => {
+                self.back(false);
                 if self.queue.current().is_none_or(|i| i.id != id) {
                     let key = self.queue.items.iter().find(|i| i.id == id).map(|i| i.key);
                     if !key.is_some_and(|k| self.queue.jump(k)) {
@@ -707,6 +760,10 @@ impl Engine {
             Cmd::Replace { gone, keep } => {
                 let current = self.queue.current().is_some_and(|i| gone.contains(&i.id));
                 self.meter.replace(&gone, &keep);
+                if let Some(a) = &mut self.away {
+                    a.meter.replace(&gone, &keep);
+                    a.queue.items.iter_mut().filter(|i| gone.contains(&i.id)).for_each(|i| i.id.clone_from(&keep));
+                }
                 for i in self.queue.items.iter_mut().filter(|i| gone.contains(&i.id)) {
                     i.id.clone_from(&keep);
                 }
@@ -724,6 +781,11 @@ impl Engine {
                 self.emit_queue();
             }
             Cmd::Forget { gone } => {
+                if let Some(a) = &mut self.away {
+                    if let Some(more) = a.queue.forget(&gone) {
+                        (a.pos, a.playing, a.meter) = (0.0, a.playing && more, Meter::default());
+                    }
+                }
                 if let Some(more) = self.queue.forget(&gone) {
                     let playing = self.playing;
                     self.halt();
@@ -784,6 +846,9 @@ impl Engine {
 
     fn save_now(&mut self) {
         self.saved_at = Instant::now();
+        if self.away.is_some() {
+            return; // o que vale guardar é o que tocava antes, já guardado
+        }
         if let Some(h) = self.meter.now() {
             (self.hear)(h, false);
         }
@@ -984,12 +1049,14 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let (etx, erx) = mpsc::channel();
         let saved = Saved { muted: true, ..Default::default() };
+        let kept = Arc::new(std::sync::Mutex::new(None));
+        let keep = kept.clone();
         let e = Engine::new(
             Arc::new(RwLock::new(lib)),
             tx.clone(),
             saved,
             Box::new(move |ev| drop(etx.send(ev))),
-            Box::new(|_| {}),
+            Box::new(move |s: &Saved| *keep.lock().unwrap() = Some(s.clone())),
             Box::new(|_, _| {}),
         );
         std::thread::spawn(move || e.run(rx));
@@ -1055,8 +1122,35 @@ mod tests {
         tx.send(Cmd::Pause).unwrap();
         let p = state().pos;
         assert!((0.8..1.7).contains(&p), "corte: posição {p}");
+        // retrospectiva: a do ano toca em volta e, ao fechar, tudo volta ao que era
+        tx.send(Cmd::Toggle).unwrap();
+        let before = state();
+        assert!(before.playing);
+        let guest = || Cmd::Guest { id: "mp3".into() };
+        tx.send(guest()).unwrap();
+        let g = state();
+        assert_eq!((g.id.as_deref(), g.playing, g.view.as_str()), (Some("mp3"), true, ""));
+        std::thread::sleep(Duration::from_millis(900));
+        tx.send(Cmd::GuestEnd).unwrap();
+        let s = state();
+        assert_eq!((s.id, s.key, s.playing, s.view), (before.id, before.key, true, "x".into()));
+        assert!((s.pos - before.pos).abs() < 0.3, "volta ao mesmo ponto: {} e {}", s.pos, before.pos);
+        tx.send(Cmd::Pause).unwrap();
+        let p = state().pos;
+        tx.send(guest()).unwrap();
+        assert!(state().playing);
+        tx.send(Cmd::GuestEnd).unwrap();
+        let s = state();
+        assert!(!s.playing && (s.pos - p).abs() < 0.05, "estava em pausa: continua em pausa");
+        tx.send(Cmd::Guest { id: "ruim".into() }).unwrap();
+        let s = state();
+        assert!(s.id.as_deref() == Some("flac") && !s.playing, "a do ano não abre: fica como estava");
+        tx.send(guest()).unwrap();
+        state();
         let (q, w) = mpsc::channel();
         tx.send(Cmd::Quit(q)).unwrap();
         w.recv_timeout(Duration::from_secs(3)).unwrap();
+        let last = kept.lock().unwrap().clone().unwrap();
+        assert_eq!((last.queue.len(), last.view.as_str()), (2, "x"), "fechou no meio da retrospectiva: guarda a fila de antes");
     }
 }

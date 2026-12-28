@@ -4,6 +4,8 @@ import { useEffect, useMemo, useState } from "react";
 import { Art, tone } from "./Art";
 import { month, MONTHS, startOf, time, type Move, type Song, type Span } from "./month";
 import { songMenu } from "./songMenu";
+import { fresh } from "./year";
+import { YearBanner } from "./Retro";
 import { attempt, capital, createList, library, menu, notify, send, showArtist, state, usePart, useValue } from "./store";
 
 const TOP = 5;
@@ -56,6 +58,8 @@ export function Sound({ covered, onView }: { covered: boolean; onView: (id: stri
   const oldest = got?.span.oldest ? new Date(got.span.oldest * 1000) : today;
   const go = (n: number) => (setDay(null), setAt({ y: Math.floor((here + n) / 12), m: (here + n) % 12 }));
   const name = `${MONTHS[at.m]} de ${at.y}`;
+  // em janeiro, a do ano que acabou; nos meses de um ano que já passou, a dele
+  const chosen = here === now ? fresh() : at.y < today.getFullYear() ? at.y : null;
   const header = (
     <div className="sound-month">
       <button className="icon" aria-label="Mês anterior" disabled={here <= oldest.getFullYear() * 12 + oldest.getMonth()} onClick={() => go(-1)}><ChevronLeft size={20} /></button>
@@ -67,6 +71,7 @@ export function Sound({ covered, onView }: { covered: boolean; onView: (id: stri
   if (!s.songs.length) return (
     <main className="panel sound" inert={covered}><div>
       {header}
+      {chosen !== null && <YearBanner y={chosen} />}
       <p className="sound-empty">{here === now ? "Ainda não há nada deste mês. Ouça uma música por mais de 30 segundos e ela aparece aqui." : "Nenhuma música tocada neste mês."}</p>
     </div></main>
   );
@@ -85,6 +90,7 @@ export function Sound({ covered, onView }: { covered: boolean; onView: (id: stri
   return (
     <main className="panel sound" inert={covered}><div>
       {header}
+      {here === now && chosen !== null && <YearBanner y={chosen} />}
       {first && (
         <section className="sound-hero" style={{ "--hero": color } as React.CSSProperties}>
           <div>
@@ -135,6 +141,7 @@ export function Sound({ covered, onView }: { covered: boolean; onView: (id: stri
         <p>{s.met ? <><b>Você conheceu “{s.met.title}”</b>Tocou pela primeira vez neste mês.</> : <><b>{s.hour}h é a sua hora</b>Foi quando você mais ouviu música.</>}</p>
       </section>
       {ids.length > 0 && <button className="soft sound-list" onClick={() => void createList(capital(name).slice(0, -1), ids.slice(0, LIST), onView)}><ListPlus size={17} /> Criar playlist com as mais tocadas</button>}
+      {here < now && chosen !== null && <YearBanner y={chosen} />}
     </div></main>
   );
 }

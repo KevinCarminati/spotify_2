@@ -6,6 +6,7 @@ import { useSyncExternalStore } from "react";
 import type { Naming } from "./EditName";
 import type { MenuAt } from "./Menu";
 import type { Ask } from "./Prompt";
+import type { Year } from "./year";
 
 export type Track = {
   id: string;
@@ -53,7 +54,8 @@ type Command =
   | { cmd: "hold"; on: boolean }
   | { cmd: "volume"; value: number }
   | { cmd: "queueRemove" | "queueJump"; key: number }
-  | { cmd: "toggle" | "next" | "prev" | "mute" | "shuffle" | "repeat" };
+  | { cmd: "toggle" | "resume" | "pause" | "next" | "prev" | "mute" | "shuffle" | "repeat" | "guestEnd" }
+  | { cmd: "guest"; id: string };
 
 /** Valor observável mínimo: só quem usa `useValue(x)` redesenha quando `x` muda. */
 export function value<T>(initial: T) {
@@ -117,6 +119,8 @@ export const linkInfo = value<LinkInfo | null>(null);
 export const pairing = value(false);
 /** janela da sincronização: esperando o celular, ele não apareceu, ou o resumo */
 export const syncing = value<"wait" | "late" | "done" | null>(null);
+/** retrospectiva aberta */
+export const retro = value<Year | null>(null);
 /** busca global; `focus` aumenta a cada Ctrl+K, para o cursor voltar ao campo */
 export const searching = value({ text: "", focus: 0 });
 /** null: ainda não lidos */

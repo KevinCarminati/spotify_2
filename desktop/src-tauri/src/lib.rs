@@ -1101,6 +1101,22 @@ fn editor_export(app: AppHandle, core: tauri::State<Core>, window: WebviewWindow
     Ok(Some(file.file_name().unwrap_or_default().to_string_lossy().into_owned()))
 }
 
+/// Guarda a imagem da retrospectiva onde o usuário escolher. None = desistiu.
+#[tauri::command(async)]
+fn save_image(app: AppHandle, window: WebviewWindow, name: String, data: Vec<u8>) -> Res<Option<String>> {
+    if !data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("a imagem não ficou pronta".into());
+    }
+    let mut dialog = app.dialog().file().set_parent(&window).set_title("Salvar imagem").set_file_name(name);
+    if let Ok(dir) = app.path().picture_dir() {
+        dialog = dialog.set_directory(dir);
+    }
+    let Some(file) = dialog.add_filter("Imagem", &["png"]).blocking_save_file() else { return Ok(None) };
+    let file = file.into_path().map_err(|e| e.to_string())?;
+    std::fs::write(&file, data).map_err(|e| format!("não deu para salvar a imagem ({e})"))?;
+    Ok(Some(file.file_name().unwrap_or_default().to_string_lossy().into_owned()))
+}
+
 /// Há mudanças não salvas no editor: fechar o app pergunta antes.
 #[tauri::command]
 fn editor_dirty(core: tauri::State<Core>, dirty: bool) {
@@ -1720,7 +1736,7 @@ pub fn run() {
             albums, album_set, album_remove, album_art_pick, album_art_test, album_art_drop,
             album_search, album_search_start, album_search_stop, album_search_save, album_search_drop, album_forget,
             lyrics_of, lyrics_search, lyrics_use, lyrics_write, lyrics_pick, fullscreen, mini::mini, mini::mini_pin, mini::mini_drag,
-            editor_open, editor_text, editor_paste, editor_save, editor_export, editor_dirty, quit,
+            editor_open, editor_text, editor_paste, editor_save, editor_export, editor_dirty, save_image, quit,
             settings, folder_add, folder_remove, folder_sub, open_backups,
             link_info, link_pair, link_pair_stop, link_forget, link_start, link_cancel, link_folder,
             organize, set_distinct, keep_only, erase, name_check, rename_songs

@@ -7,6 +7,7 @@ import { Home, usePlaces } from "./Home";
 import { MiniPlayer } from "./Mini";
 import { NowPlaying } from "./NowPlaying";
 import { PlayerBar } from "./PlayerBar";
+import { Retro } from "./Retro";
 import { Search } from "./Search";
 import { Settings } from "./Settings";
 import { Sidebar, type Page } from "./Sidebar";
@@ -19,7 +20,7 @@ import { LyricsSearch } from "./LyricsSearch";
 import { Organize } from "./Organize";
 import { Pair, SyncDialog, watchPhone } from "./Phone";
 import {
-  ask, defining, drag, editing, FAVORITES, lastPlace, library, lyricsAt, lyricsSearch, menu, mini, naming, over, overKey, pairing, rescan, searching, send, showLyrics, showMini, state, syncing, toast, undo, usePart, useValue,
+  ask, defining, drag, editing, FAVORITES, lastPlace, library, lyricsAt, lyricsSearch, menu, mini, naming, over, overKey, pairing, rescan, retro, searching, send, showLyrics, showMini, state, syncing, toast, undo, usePart, useValue,
 } from "./store";
 import { Sound } from "./Sound";
 import { TrackList } from "./TrackList";
@@ -102,6 +103,7 @@ export function App() {
   const connecting = useValue(pairing);
   const sync = useValue(syncing);
   const away = useValue(mini);
+  const year = useValue(retro);
   useEffect(watchPhone, []);
   const [page, setPage] = useState<Page | null>("home");
   const above = useValue(over);
@@ -171,6 +173,7 @@ export function App() {
       {album && <EditAlbum at={album} onClose={() => defining.set(null)} />}
       {connecting && <Pair onClose={() => pairing.set(false)} />}
       {sync && <SyncDialog step={sync} />}
+      {year && <Retro year={year} />}
       {question && <Prompt ask={question} onClose={() => ask.set(null)} />}
     </div>
   </>;

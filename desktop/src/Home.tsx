@@ -7,6 +7,8 @@ import { ArtistLinks, artistsOf, everySong } from "./Artists";
 import { autoOf, autos } from "./autos";
 import { month, MONTHS, startOf, time, type Span } from "./month";
 import { songMenu } from "./songMenu";
+import { fresh } from "./year";
+import { YearBanner } from "./Retro";
 import {
   albums, attempt, FAVORITES, library, menu, notify, send, showArtist, showOver, state, usePart, useValue, value, type Album, type Track,
 } from "./store";
@@ -220,6 +222,7 @@ export function Home({ covered, onView, onSound }: { covered: boolean; onView: (
     const forgotten = !!lists && lists.old.ids.length >= ENOUGH;
     body = <>
       <h1>{hello()}</h1>
+      {fresh() !== null && <YearBanner y={fresh()!} />}
       <div className="again">
         {again.map((p) => {
           const on = s.playing && s.view === p.view;
