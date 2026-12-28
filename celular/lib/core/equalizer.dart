@@ -6,17 +6,17 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// Equalizador: os mesmos ajustes e faixas do PC (desktop/src/Equalizer.tsx e equalizer.rs). Quem muda
 /// o som é o do próprio Android.
 class Equalizer {
-  static const freqs = [60.0, 230.0, 910.0, 3600.0, 14000.0];
-  static const names = ['60 Hz', '230 Hz', '910 Hz', '3,6 kHz', '14 kHz'];
+  static const freqs = [60.0, 250.0, 1000.0, 3000.0, 10000.0];
+  static const names = ['60 Hz', '250 Hz', '1 kHz', '3 kHz', '10 kHz'];
   static const limit = 12.0; // dB, para cima e para baixo
   static const flat = [0.0, 0.0, 0.0, 0.0, 0.0];
   static const presets = {
     'Normal': flat,
-    'Mais grave': [6.0, 3.0, 0.0, 0.0, 0.0],
-    'Mais agudo': [0.0, 0.0, 0.0, 3.0, 6.0],
-    'Voz em destaque': [-3.0, 0.0, 4.0, 3.0, -1.0],
-    'Grave e agudo': [5.0, 1.0, -2.0, 2.0, 5.0],
-    'Noite': [-6.0, -2.0, 0.0, 0.0, -2.0],
+    'Mais grave': [5.0, -1.5, 0.0, 0.0, 0.0],
+    'Mais agudo': [0.0, 0.0, 0.0, 1.0, 3.5],
+    'Voz em destaque': [-1.5, -2.0, 0.0, 2.5, 1.0],
+    'Grave e agudo': [4.0, -1.5, 0.0, 0.0, 3.0],
+    'Noite': [-4.0, -1.0, 0.0, 1.0, 0.0],
   };
 
   final bool on;

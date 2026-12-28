@@ -11,7 +11,10 @@ void openEqualizer(BuildContext context) =>
 class EqualizerScreen extends StatelessWidget {
   const EqualizerScreen({super.key});
 
-  String _text(double db) => db == 0 ? '0' : '${db > 0 ? '+' : '−'}${db.abs().round()}';
+  String _text(double db) {
+    final n = (db.abs() * 2).round() / 2; // de meio em meio
+    return n == 0 ? '0' : '${db > 0 ? '+' : '−'}${n.toStringAsFixed(n % 1 == 0 ? 0 : 1).replaceAll('.', ',')}';
+  }
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -60,7 +63,7 @@ class EqualizerScreen extends StatelessWidget {
                                 child: Slider(
                                 min: -Equalizer.limit,
                                 max: Equalizer.limit,
-                                divisions: (Equalizer.limit * 2).round(),
+                                divisions: (Equalizer.limit * 4).round(),
                                 value: eq.bands[i],
                                 semanticFormatterCallback: (v) => '$name: ${_text(v)} dB',
                                 onChanged: (v) => player.setEqualizer(eq.move(i, v), keep: false),

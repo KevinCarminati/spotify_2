@@ -5,10 +5,10 @@ import { Slider } from "./Slider";
 import { attempt, prefs, useValue, type Sound } from "./store";
 
 // Os mesmos ajustes e faixas do celular (celular/lib/core/equalizer.dart); as faixas também estão em equalizer.rs.
-export const FREQS = ["60 Hz", "230 Hz", "910 Hz", "3,6 kHz", "14 kHz"];
+export const FREQS = ["60 Hz", "250 Hz", "1 kHz", "3 kHz", "10 kHz"];
 const PRESETS: [string, number[]][] = [
-  ["Normal", [0, 0, 0, 0, 0]], ["Mais grave", [6, 3, 0, 0, 0]], ["Mais agudo", [0, 0, 0, 3, 6]],
-  ["Voz em destaque", [-3, 0, 4, 3, -1]], ["Grave e agudo", [5, 1, -2, 2, 5]], ["Noite", [-6, -2, 0, 0, -2]],
+  ["Normal", [0, 0, 0, 0, 0]], ["Mais grave", [5, -1.5, 0, 0, 0]], ["Mais agudo", [0, 0, 0, 1, 3.5]],
+  ["Voz em destaque", [-1.5, -2, 0, 2.5, 1]], ["Grave e agudo", [4, -1.5, 0, 0, 3]], ["Noite", [-4, -1, 0, 1, 0]],
 ];
 const LIMIT = 12;
 const LONGEST = 12; // segundos de transição
@@ -59,7 +59,14 @@ function Curve({ bands }: { bands: number[] }) {
   );
 }
 
-const signed = (n: number) => (n > 0 ? `+${n}` : `${n}`.replace("-", "−"));
+const signed = (n: number) => (n > 0 ? "+" : "") + n.toLocaleString("pt-BR").replace("-", "−");
+
+/** Um ajuste pronto guardado por uma versão antiga, com outros valores: passa a valer o de agora. */
+export function updatePreset() {
+  const { preset, bands } = prefs.get().sound;
+  const now = PRESETS.find(([name]) => name === preset)?.[1];
+  if (now && now.join() !== bands.join()) change({ bands: now });
+}
 
 export function EqualizerSetting() {
   const { eq, preset, bands, mine } = useValue(prefs).sound;
@@ -88,13 +95,13 @@ export function EqualizerSetting() {
           {FREQS.map((name, i) => (
             <label key={name} className="band">
               <b>{signed(bands[i])}</b>
-              <input type="range" min={-LIMIT} max={LIMIT} step={1} value={bands[i]} aria-label={name} aria-valuetext={`${signed(bands[i])} dB`}
+              <input type="range" min={-LIMIT} max={LIMIT} step={0.5} value={bands[i]} aria-label={name} aria-valuetext={`${signed(bands[i])} dB`}
                 onChange={(e) => move(i, Number(e.target.value), false)} onPointerUp={done} onKeyUp={done} onBlur={done} onDoubleClick={() => move(i, 0, true)} />
               <small>{name}</small>
             </label>
           ))}
         </div>
-        <p className="note">Dois cliques numa faixa voltam para o zero. Ao aumentar uma faixa, o volume geral abaixa um pouco, para o som não distorcer.</p>
+        <p className="note">Dois cliques numa faixa voltam para o zero.</p>
       </div>
     </div>
   </>;

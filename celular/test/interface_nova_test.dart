@@ -280,9 +280,9 @@ void main() {
     var fake = audio.last!;
     expect((p.equalizer.value.on, fake.equalizer, fake.volume), (false, false, 1.0));
     await p.setEqualizer(p.equalizer.value.pick('Mais grave'));
-    expect((fake.equalizer, fake.gains.first, fake.gains.last), (true, 6.0, 0.0));
-    expect(fake.gains[1], inExclusiveRange(3.0, 6.0), reason: '125 Hz fica entre 60 e 230');
-    expect(fake.volume, closeTo(0.501, 0.001), reason: '6 dB de folga para não distorcer');
+    expect((fake.equalizer, fake.gains.first, fake.gains.last), (true, 5.0, 0.0));
+    expect(fake.gains[1], inExclusiveRange(-1.5, 5.0), reason: '125 Hz fica entre 60 e 250');
+    expect(fake.volume, closeTo(0.562, 0.001), reason: '5 dB de folga para não distorcer');
     await p.setEqualizer(p.equalizer.value.move(4, 12), keep: false);
     expect(fake.gains.last, 10, reason: 'o máximo deste aparelho');
     await p.setEqualizer(p.equalizer.value);
@@ -301,7 +301,7 @@ void main() {
     await p.playList(r.resolve(['a']), 0);
     await settle();
     fake = audio.last!;
-    expect((fake.equalizer, fake.gains.first, fake.gains.last), (true, 6.0, 10.0), reason: 'vale já na primeira música');
+    expect((fake.equalizer, fake.gains.first, fake.gains.last), (true, 5.0, 10.0), reason: 'vale já na primeira música');
     p.dispose();
     await r.prefs.setString('equalizador', '{"ligado":true,"ajuste":"Que não existe"}');
     expect((Equalizer.read(r.prefs).on, Equalizer.read(r.prefs).bands), (false, Equalizer.flat));
