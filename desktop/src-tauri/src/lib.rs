@@ -1,6 +1,7 @@
 //! Núcleo do app do PC: liga a interface (Tauri) à biblioteca, às capas e ao motor de áudio.
 mod albums;
 mod artwork;
+mod beat;
 mod covers;
 mod db;
 mod finder;
@@ -582,6 +583,8 @@ struct Prefs {
 #[serde(default, rename_all = "camelCase")]
 struct Sound {
     fade: bool,
+    /// corte no tempo; não vale junto com a transição suave
+    cut: bool,
     /// segundos de transição
     secs: f64,
     eq: bool,
@@ -595,7 +598,7 @@ struct Sound {
 
 impl Default for Sound {
     fn default() -> Self {
-        Sound { fade: false, secs: 6.0, eq: false, preset: "Normal".into(), bands: Default::default(), mine: None }
+        Sound { fade: false, cut: false, secs: 6.0, eq: false, preset: "Normal".into(), bands: Default::default(), mine: None }
     }
 }
 
@@ -666,7 +669,7 @@ fn set_prefs(app: AppHandle, core: tauri::State<Core>, prefs: Prefs) -> Res<()> 
 /// `keep`: false enquanto o usuário ainda arrasta, para ouvir sem gravar a cada passo.
 #[tauri::command]
 fn set_sound(core: tauri::State<Core>, sound: Sound, keep: bool) -> Res<()> {
-    core.send(Cmd::Fade { secs: sound.fade() });
+    core.send(Cmd::Fade { secs: sound.fade(), cut: sound.cut });
     core.send(Cmd::Equalizer { on: sound.eq, bands: sound.bands });
     if !keep {
         return Ok(());
@@ -1657,7 +1660,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Box::new(move |h, done| drop(plays.send(Task::Heard(h, done)))),
     );
     engine.leveling = leveling;
-    engine.fade = sound.fade();
+    (engine.fade, engine.cut) = (sound.fade(), sound.cut);
     engine.equalizer.set(sound.eq, sound.bands);
     std::thread::Builder::new().name("audio".into()).spawn(move || engine.run(rx))?;
     let handle = app.handle().clone();

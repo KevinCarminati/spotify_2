@@ -52,9 +52,9 @@ pub fn measure(path: &Path) -> Loudness {
 }
 
 /// Enquanto existir, esta thread só usa o processador e o disco que os outros programas deixarem.
-struct Background;
+pub struct Background;
 impl Background {
-    fn enter() -> Self {
+    pub fn enter() -> Self {
         #[cfg(windows)]
         unsafe {
             use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};

@@ -160,9 +160,9 @@ export const lyricsSearch = value<string | null>(null);
 /** música aberta no editor de letra */
 export const editing = value<string | null>(null);
 /** `bands` e `mine`: dB por faixa; `preset` vazio = o ajuste feito à mão (`mine`) */
-export type Sound = { fade: boolean; secs: number; eq: boolean; preset: string; bands: number[]; mine: number[] | null };
+export type Sound = { fade: boolean; /** corte no tempo */ cut: boolean; secs: number; eq: boolean; preset: string; bands: number[]; mine: number[] | null };
 export type Prefs = { lyricsSearch: "off" | "manual" | "auto"; translation: string; /** nivelar o volume */ level: boolean; sound: Sound };
-export const prefs = value<Prefs>({ lyricsSearch: "manual", translation: "", level: false, sound: { fade: false, secs: 6, eq: false, preset: "Normal", bands: [0, 0, 0, 0, 0], mine: null } });
+export const prefs = value<Prefs>({ lyricsSearch: "manual", translation: "", level: false, sound: { fade: false, cut: false, secs: 6, eq: false, preset: "Normal", bands: [0, 0, 0, 0, 0], mine: null } });
 export async function setPrefs(next: Partial<Prefs>) {
   const p = { ...prefs.get(), ...next };
   prefs.set(p);

@@ -3,10 +3,11 @@
 //!
 //! Consumo: parado, a thread dorme (sem verificação periódica) e a placa de som é liberada
 //! alguns segundos depois da pausa.
+use crate::beat::{self, Beats};
 use crate::history::{Heard, Meter};
 use crate::covers;
 use crate::equalizer::{Equalized, Equalizer, BANDS};
-use crate::fade::{Faded, Leave};
+use crate::fade::{Faded, Leave, Timed};
 use crate::loudness::{Level, Leveled};
 use crate::library::Library;
 use crate::mp4;
@@ -28,6 +29,10 @@ const AHEAD: f64 = 10.0;
 /// a transição ocupa no máximo esta parte de cada música
 const FADE_PART: f64 = 1.0 / 6.0;
 const FADE_MIN: f64 = 0.5;
+/// no corte no tempo, quanto antes a próxima fica pronta para entrar: mais que uma volta do motor
+const READY: f64 = 0.35;
+/// se a análise não ficar pronta até aqui, a troca é a normal
+const GIVE_UP: f64 = 3.0;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase")]
@@ -53,9 +58,9 @@ pub enum Cmd {
     /// Nivelar o volume entre as músicas (Configurações).
     #[serde(skip)]
     Level { on: bool },
-    /// Transição suave, em segundos; 0 = desligada.
+    /// Transição suave, em segundos (0 = desligada), ou corte no tempo.
     #[serde(skip)]
-    Fade { secs: f64 },
+    Fade { secs: f64, cut: bool },
     #[serde(skip)]
     Equalizer { on: bool, bands: [f32; BANDS] },
     /// Repetidas que saíram: `keep` toma o lugar delas na fila.
@@ -175,8 +180,15 @@ pub struct Engine {
     level: Level,
     /// transição suave, em segundos; 0 = desligada
     pub fade: f64,
+    /// corte no tempo: a próxima entra na batida, assim que a atual cala
+    pub cut: bool,
+    beats: Beats,
+    /// as duas músicas que já foram mandadas analisar
+    asked: Option<(u32, u32)>,
     /// para a música carregada sair aos poucos
     leave: Leave,
+    /// em que segundo do arquivo o `leave` começou a contar
+    origin: f64,
     pub equalizer: Equalizer,
     view: String,
     paused_at: Instant,
@@ -218,7 +230,11 @@ impl Engine {
             leveling: false,
             level: Level::new(1.0),
             fade: 0.0,
+            cut: false,
+            beats: Beats::default(),
+            asked: None,
             leave: Leave::default(),
+            origin: 0.0,
             equalizer: Equalizer::default(),
             view: saved.view,
             paused_at: Instant::now(),
@@ -303,7 +319,7 @@ impl Engine {
             if let Some(o) = self.out.as_mut().filter(|o| o.leaving.as_ref().is_some_and(|s| s.empty())) {
                 o.leaving = None;
             }
-            if !self.blend() {
+            if !self.blend() && !self.cut() {
                 self.look_ahead();
             }
         }
@@ -315,14 +331,7 @@ impl Engine {
         if self.fade <= 0.0 || self.ahead.is_some() || self.hold || !self.loaded || self.duration <= 0.0 {
             return false;
         }
-        let Some((next, path, length)) = self.queue.peek().filter(|i| self.skip_ahead != Some(i.key)).and_then(|next| {
-            let now = self.queue.current()?;
-            let lib = self.lib.read().unwrap();
-            let (a, b) = (lib.tracks.get(&now.id)?, lib.tracks.get(&next.id)?);
-            // repetindo a mesma, ou seguindo o álbum: uma música foi feita para emendar na outra
-            let apart = now.key != next.key && !a.leads_to(b, self.queue.shuffle);
-            apart.then(|| (next.clone(), b.path.clone(), b.duration))
-        }) else { return false };
+        let Some((next, path, length)) = self.apart() else { return false };
         let short = if length > 0.0 { length.min(self.duration) } else { self.duration };
         let time = self.fade.min(short * FADE_PART);
         if time < FADE_MIN {
@@ -346,15 +355,73 @@ impl Engine {
         old.after(left);
         out.leaving = Some(std::mem::replace(&mut out.sink, sink));
         self.level = level;
-        self.passed(duration);
+        self.passed(duration, 0.0, 0.0);
         true
     }
 
-    /// A fila acompanha: a próxima já está tocando.
-    fn passed(&mut self, duration: f64) {
+    /// A próxima, o arquivo e a duração dela, se a troca puder ser mexida. Repetindo a mesma, ou
+    /// seguindo o álbum, não: uma música foi feita para emendar na outra.
+    fn apart(&self) -> Option<(Item, std::path::PathBuf, f64)> {
+        let next = self.queue.peek().filter(|i| self.skip_ahead != Some(i.key))?;
+        let now = self.queue.current()?;
+        let lib = self.lib.read().unwrap();
+        let (a, b) = (lib.tracks.get(&now.id)?, lib.tracks.get(&next.id)?);
+        let apart = now.key != next.key && !a.leads_to(b, self.queue.shuffle);
+        apart.then(|| (next.clone(), b.path.clone(), b.duration))
+    }
+
+    // ------------------------------------------------------------- corte no tempo
+    /// Quando a atual cala, a próxima entra na contagem dela, já no primeiro som. false: esta troca é a
+    /// sem pausa.
+    fn cut(&mut self) -> bool {
+        if !self.cut || self.fade > 0.0 || self.ahead.is_some() || self.hold || !self.loaded {
+            return false;
+        }
+        let Some((next, path, _)) = self.apart() else { return false };
+        let (Some(key), Some(now)) = (self.queue.current().map(|i| i.key), self.current_path()) else { return false };
+        if self.asked != Some((key, next.key)) {
+            self.asked = Some((key, next.key));
+            self.beats.want(now.clone());
+            self.beats.want(path.clone());
+        }
+        let (Some(a), Some(b)) = (self.beats.get(&now), self.beats.get(&path)) else {
+            return self.duration - self.pos() > GIVE_UP; // ainda analisando
+        };
+        let (Some(a), Some(b)) = (a, b) else { return false };
+        let at = beat::entry(&a, &b);
+        let here = self.origin + self.leave.played();
+        if at.min(a.end) - here > READY {
+            return true; // ainda não é hora
+        }
+        let Ok((mut source, duration)) = open(&path, 0.0) else {
+            self.skip_ahead = Some(next.key);
+            return false;
+        };
+        // conta as amostras em vez de avançar no arquivo: num MP3, avançar pode cair um pouco fora
+        let skip = (b.start * source.sample_rate().get() as f64).round() as usize * source.channels().get() as usize;
+        source.by_ref().take(skip).for_each(drop);
+        let old = std::mem::take(&mut self.leave);
+        let (level, gain) = (Level::new(self.level_of(&next.id)), self.gain());
+        let out = self.out.as_mut().unwrap();
+        let (sink, sound) = Sink::new();
+        sink.set_volume(gain);
+        let wait = (at - self.origin - old.played()).max(0.0);
+        let music = Leveled::new(Faded::new(source, 0.0, self.leave.clone()), level.clone());
+        sink.append(Timed::new(music, old, at - self.origin));
+        out.mixer.add(sound); // só agora: ligado vazio, o rodio lê os primeiros 10 ms no formato errado
+        // a atual fica até o fim: depois deste ponto só resta o eco dela
+        out.leaving = Some(std::mem::replace(&mut out.sink, sink));
+        self.level = level;
+        self.passed(duration, b.start, b.start - wait);
+        true
+    }
+
+    /// A fila acompanha: a próxima já está tocando, desde o segundo `origin` dela. `base`: o mesmo,
+    /// descontando a espera, que o rodio conta como tempo tocado.
+    fn passed(&mut self, duration: f64, origin: f64, base: f64) {
         self.heard();
         self.queue.next(true, false);
-        (self.duration, self.base) = (duration, 0.0);
+        (self.duration, self.origin, self.base) = (duration, origin, base);
         self.save_now();
         self.emit_state();
         self.emit_queue();
@@ -387,7 +454,7 @@ impl Engine {
         let (_, duration, level, leave) = self.ahead.take().unwrap();
         self.level = level;
         self.leave = leave;
-        self.passed(duration);
+        self.passed(duration, 0.0, 0.0);
     }
 
     /// A fila mudou depois de a próxima ser aberta: recarrega a atual do mesmo ponto, sem ela.
@@ -416,7 +483,7 @@ impl Engine {
             Some(o) if self.loaded => self.base + o.sink.get_pos().as_secs_f64(),
             _ => self.base,
         };
-        if self.duration > 0.0 { p.min(self.duration) } else { p }
+        if self.duration > 0.0 { p.clamp(0.0, self.duration) } else { p.max(0.0) }
     }
 
     fn gain(&self) -> f32 {
@@ -476,6 +543,7 @@ impl Engine {
         (self.ahead, self.skip_ahead) = (None, None);
         self.duration = duration;
         self.base = pos;
+        self.origin = pos;
         self.loaded = true;
         self.playing = true;
         Ok(())
@@ -634,7 +702,7 @@ impl Engine {
                 self.leveling = on;
                 self.apply_level();
             }
-            Cmd::Fade { secs } => self.fade = secs,
+            Cmd::Fade { secs, cut } => (self.fade, self.cut) = (secs, cut),
             Cmd::Equalizer { on, bands } => return self.equalizer.set(on, bands),
             Cmd::Replace { gone, keep } => {
                 let current = self.queue.current().is_some_and(|i| gone.contains(&i.id));
@@ -871,6 +939,26 @@ mod tests {
         }
     }
 
+    /// O corte no tempo conta com isto: depois de avançar, o som é mesmo o daquele segundo.
+    #[test]
+    #[ignore = "usa as músicas de teste"]
+    fn avancar_num_mp3_de_verdade() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../outras");
+        let songs = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "mp3"));
+        for path in songs.step_by(4) {
+            let whole = open(&path, 0.0).unwrap().0;
+            let (ch, rate) = (whole.channels().get() as usize, whole.sample_rate().get() as usize);
+            let whole: Vec<f32> = whole.step_by(ch).collect();
+            for pos in [47.3, 95.77] {
+                let part: Vec<f32> = open(&path, pos).unwrap().0.step_by(ch).skip(rate / 2).take(4000).collect();
+                let at = (pos * rate as f64) as i64 + rate as i64 / 2;
+                let miss = |k: i64| part.iter().zip(&whole[(at + k) as usize..]).step_by(3).map(|(a, b)| (a - b).powi(2)).sum::<f32>();
+                let best = (-4000..4000).min_by(|a, b| miss(*a).total_cmp(&miss(*b))).unwrap();
+                println!("{:>6.1} ms em {pos} s: {}", best as f64 * 1000.0 / rate as f64, path.file_name().unwrap().to_string_lossy());
+            }
+        }
+    }
+
     #[test]
     fn renomear_enquanto_toca() {
         let dir = std::env::temp_dir().join(format!("s2-ren-{}", std::process::id()));
@@ -931,7 +1019,7 @@ mod tests {
         assert!(r.playing && (r.pos - s.pos).abs() < 0.2, "volta do mesmo ponto: {r:?}");
         // com transição: a próxima entra antes de a atual acabar, e pausar para as duas
         tx.send(Cmd::Equalizer { on: true, bands: [6.0, 0.0, 0.0, 0.0, 3.0] }).unwrap();
-        tx.send(Cmd::Fade { secs: 12.0 }).unwrap();
+        tx.send(Cmd::Fade { secs: 12.0, cut: false }).unwrap();
         state();
         let ids = ["mp3", "flac"].map(String::from).to_vec();
         tx.send(Cmd::Play { ids, start: 0, view: "x".into() }).unwrap();
@@ -950,6 +1038,23 @@ mod tests {
         assert!(!s.playing && (0.3..0.9).contains(&s.pos), "{s:?}");
         tx.send(Cmd::Toggle).unwrap();
         assert!(state().playing);
+        // corte no tempo: o tom não tem batida, então só pula o silêncio e entra depois do fim
+        tx.send(Cmd::Fade { secs: 0.0, cut: true }).unwrap();
+        state();
+        let ids = ["mp3", "flac"].map(String::from).to_vec();
+        tx.send(Cmd::Play { ids, start: 0, view: "x".into() }).unwrap();
+        state();
+        tx.send(Cmd::Seek { pos: 6.0 }).unwrap();
+        let t = Instant::now();
+        assert_eq!(state().id.as_deref(), Some("mp3"));
+        let s = state();
+        let took = t.elapsed().as_secs_f64();
+        assert_eq!((s.id.as_deref(), s.playing), (Some("flac"), true));
+        assert!((3.4..4.1).contains(&took), "corte: trocou em {took} s");
+        std::thread::sleep(Duration::from_millis(1500));
+        tx.send(Cmd::Pause).unwrap();
+        let p = state().pos;
+        assert!((0.8..1.7).contains(&p), "corte: posição {p}");
         let (q, w) = mpsc::channel();
         tx.send(Cmd::Quit(q)).unwrap();
         w.recv_timeout(Duration::from_secs(3)).unwrap();

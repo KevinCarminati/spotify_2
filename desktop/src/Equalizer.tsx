@@ -20,14 +20,24 @@ function change(next: Partial<Sound>, keep = true) {
   void attempt(invoke("set_sound", { sound, keep }));
 }
 
+/** Como uma música passa para a próxima. */
+const CHANGES: [string, Partial<Sound>, string][] = [
+  ["Desligada", { fade: false, cut: false }, "Uma música começa assim que a outra acaba."],
+  ["No tempo certo", { fade: false, cut: true }, "A música toca até o fim, o silêncio é pulado e a próxima entra na batida."],
+  ["Com mistura", { fade: true, cut: false }, "O fim de uma música se mistura com o começo da próxima."],
+];
+
 export function FadeSetting() {
-  const { fade, secs } = useValue(prefs).sound;
+  const { fade, cut, secs } = useValue(prefs).sound;
   const [drag, setDrag] = useState<number | null>(null);
   const of = (v: number) => 1 + Math.round(v * (LONGEST - 1));
   const shown = drag ?? secs;
+  const now = CHANGES[fade ? 2 : cut ? 1 : 0];
   return <>
-    <Line title="Transição suave" note={fade ? "O fim de uma música se mistura com o começo da próxima. As que seguem a ordem do mesmo álbum continuam sem mistura." : "Uma música começa assim que a outra acaba."}>
-      <button className="switch" role="switch" aria-checked={fade} aria-label="Transição suave" onClick={() => change({ fade: !fade })} />
+    <Line title="Transição entre as músicas" note={now[2] + (fade || cut ? " As que seguem a ordem do mesmo álbum continuam emendadas." : "")}>
+      <div className="choice" role="group" aria-label="Transição entre as músicas">
+        {CHANGES.map((c) => <button key={c[0]} aria-pressed={c === now} onClick={() => change(c[1])}>{c[0]}</button>)}
+      </div>
     </Line>
     {fade && (
       <div className="setting below">
