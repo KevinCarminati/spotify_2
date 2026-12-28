@@ -446,6 +446,10 @@ void main() {
     await tap(find.text('Início'));
     await tap(find.byTooltip('Configurações'));
     await shot('22-configuracoes');
+    await tester.scrollUntilVisible(find.text('Nivelar o volume'), 200, scrollable: find.byType(Scrollable).last);
+    await tester.drag(find.byType(Scrollable).last, const Offset(0, -200));
+    await tap(find.text('Nivelar o volume'));
+    await shot('39-nivelar');
     await tester.drag(find.byType(Scrollable).last, const Offset(0, -1500));
     await shot('23-configuracoes-fim');
     await tester.pumpWidget(const SizedBox());

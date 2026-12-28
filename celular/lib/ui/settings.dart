@@ -140,6 +140,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ],
             if (!repo.phoneOnly) ..._cacheOptions(cache),
 
+            // ------------------------------------------------------ Reprodução
+            const _Header('Reprodução'),
+            SwitchListTile(
+              value: repo.leveling,
+              onChanged: (v) async {
+                await repo.setLeveling(v);
+                await player.applyLevel();
+              },
+              title: const Text('Nivelar o volume'),
+              subtitle: Text(_levelNote(), style: const TextStyle(color: C.sub)),
+            ),
+
             // ---------------------------------------------------------- Letras
             const _Header('Letras'),
             SwitchListTile(
@@ -188,6 +200,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         },
       ),
     );
+  }
+
+  String _levelNote() {
+    if (!repo.leveling) return 'Cada música toca no volume em que foi gravada.';
+    final left = repo.everySong.where((t) => repo.playable(t) && t.lufs == null).length;
+    return 'As músicas gravadas mais altas são abaixadas para o volume das outras. A medição é feita no PC e chega ao '
+        'sincronizar.${left > 0 ? ' ${plural(left, 'música ainda não foi medida e toca como antes', 'músicas ainda não foram medidas e tocam como antes')}.' : ''}';
   }
 
   List<Widget> _cacheOptions(Cache cache) => [

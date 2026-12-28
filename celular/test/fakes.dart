@@ -29,6 +29,7 @@ class FakePlayer extends AudioPlayerPlatform {
   FakePlayer(super.id);
   final _events = StreamController<PlaybackEventMessage>.broadcast();
   var _pos = Duration.zero;
+  var volume = 1.0;
   var _index = 0, count = 0; // lugar na lista do tocador, e quantas há nela
   static const total = Duration(minutes: 3);
 
@@ -83,7 +84,10 @@ class FakePlayer extends AudioPlayerPlatform {
   }
 
   @override
-  Future<SetVolumeResponse> setVolume(SetVolumeRequest r) async => SetVolumeResponse();
+  Future<SetVolumeResponse> setVolume(SetVolumeRequest r) async {
+    volume = r.volume;
+    return SetVolumeResponse();
+  }
   @override
   Future<SetSpeedResponse> setSpeed(SetSpeedRequest r) async => SetSpeedResponse();
   @override

@@ -127,6 +127,7 @@ class _SyncJob {
     await pc.send('POST', 'done', {
       'rev': remote.rev,
       'summary': state.summary,
+      'level': repo.leveling, // ligado: o PC mede as músicas que faltam
       'orders': {for (final p in repo.playlists) if (repo.hasOwnOrder(p.id)) p.id: p.tracks},
     });
     repo.syncedAt = nowSec();

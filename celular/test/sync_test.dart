@@ -349,6 +349,28 @@ void main() {
       expect(await here(), 'No PC:pc T1:phone');
     });
 
+    test('volume nivelado: o PC só mede quando alguém liga, e a medida chega ao sincronizar', () async {
+      Future<List<dynamic>> measured() async => await pc.call('level_progress') as List;
+      await sync();
+      expect(((await measured())[0], r.everySong.every((t) => t.lufs == null)), (0, true));
+      await r.setLeveling(true);
+      await sync(); // o PC fica sabendo e começa a medir
+      for (var i = 0; i < 50; i++) {
+        final [done, all] = await measured();
+        if (done == all) break;
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+      await sync();
+      expect(r.syncing.summary, ['Já estava tudo em dia.']);
+      expect(r.everySong.where((t) => t.lufs != null), isNotEmpty);
+      expect((await pc.call('prefs') as Map)['level'], false, reason: 'a opção do PC é à parte');
+      r = await Repo.open();
+      expect((r.leveling, r.everySong.any((t) => t.lufs != null)), (true, true));
+      await r.setLeveling(false);
+      await sync();
+      expect((await pc.call('prefs') as Map)['phoneLevel'], false);
+    });
+
     test('mudou nos dois lados: pergunta qual manter', () async {
       final id = r.tracks.values.firstWhere((x) => x.title == 'Um certo').id;
       final lrc = File('$profile/musicas/0001 - A - Um certo.lrc');

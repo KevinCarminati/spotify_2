@@ -117,8 +117,8 @@ export const lyricsVersion = value(0);
 export const lyricsSearch = value<string | null>(null);
 /** música aberta no editor de letra */
 export const editing = value<string | null>(null);
-export type Prefs = { lyricsSearch: "off" | "manual" | "auto"; translation: string };
-export const prefs = value<Prefs>({ lyricsSearch: "manual", translation: "" });
+export type Prefs = { lyricsSearch: "off" | "manual" | "auto"; translation: string; /** nivelar o volume */ level: boolean };
+export const prefs = value<Prefs>({ lyricsSearch: "manual", translation: "", level: false });
 export async function setPrefs(next: Partial<Prefs>) {
   const p = { ...prefs.get(), ...next };
   prefs.set(p);

@@ -35,6 +35,35 @@ function Line({ title, note, children }: { title: ReactNode; note?: ReactNode; c
   );
 }
 
+/** "Nivelar o volume": enquanto mede, mostra quantas já foram. */
+function Leveling() {
+  const on = useValue(prefs).level;
+  const [[done, all], setMeasured] = useState([0, 0]);
+  useEffect(() => {
+    if (!on) return;
+    let timer = 0, gone = false;
+    const look = async () => {
+      const m = await attempt(invoke<[number, number]>("level_progress"));
+      if (gone || !m) return;
+      setMeasured(m);
+      timer = window.setTimeout(look, m[0] < m[1] ? 1000 : 5000);
+    };
+    void look();
+    return () => { gone = true; clearTimeout(timer); };
+  }, [on]);
+  const measuring = on && done < all;
+  return (
+    <Line title="Nivelar o volume" note={<>
+      {!on ? "Cada música toca no volume em que foi gravada."
+        : measuring ? `Medindo as músicas: ${done.toLocaleString("pt-BR")} de ${all.toLocaleString("pt-BR")}. As que faltam tocam como antes.`
+        : "As músicas tocam todas com o mesmo volume, sem mudar os arquivos."}
+      {measuring && <span className="measuring"><i style={{ width: `${(done / all) * 100}%` }} /></span>}
+    </>}>
+      <button className="switch" role="switch" aria-checked={on} aria-label="Nivelar o volume" onClick={() => void setPrefs({ level: !on })} />
+    </Line>
+  );
+}
+
 export function Settings({ covered }: { covered: boolean }) {
   const lib = useValue(library);
   const pref = useValue(prefs);
@@ -93,6 +122,10 @@ export function Settings({ covered }: { covered: boolean }) {
               ))}
             </ul>
           )}
+        </section>
+        <section aria-labelledby="s-reproducao">
+          <h2 id="s-reproducao">Reprodução</h2>
+          <Leveling />
         </section>
         <section aria-labelledby="s-letras">
           <h2 id="s-letras">Letras</h2>

@@ -7,6 +7,7 @@ mod inspecao;
 mod library;
 mod history;
 mod link;
+mod loudness;
 mod lrclib;
 mod lyrics;
 mod organize;
@@ -51,6 +52,8 @@ struct Core {
     lib: Lib,
     tx: Mutex<Sender<Cmd>>,
     jobs: Mutex<Sender<Task>>,
+    /// acorda a medição de volume
+    measure: Mutex<Sender<()>>,
     prefs: RwLock<Prefs>,
     unsaved: AtomicBool,
     /// músicas já procuradas pela busca automática de letra, e no que deu
@@ -76,6 +79,9 @@ impl Core {
     }
     fn send(&self, cmd: Cmd) {
         let _ = self.tx.lock().unwrap().send(cmd);
+    }
+    fn measure(&self) {
+        let _ = self.measure.lock().unwrap().send(());
     }
 }
 
@@ -168,6 +174,49 @@ fn scan_info(app: &AppHandle) {
             sent = Instant::now();
         }
     }
+    core.measure();
+}
+
+// ---------------------------------------------------------------- volume nivelado
+/// Mede o volume das músicas que faltam, uma de cada vez, em segundo plano. Só trabalha se o PC ou
+/// o celular estiverem com a opção ligada; cada música é medida uma vez (de novo se o arquivo mudar).
+fn measure_all(app: AppHandle, wake: Receiver<()>) {
+    let core = app.state::<Core>();
+    while wake.recv().is_ok() {
+        while wake.try_recv().is_ok() {}
+        let wanted = || core.prefs.read().unwrap().measures();
+        if !wanted() {
+            continue;
+        }
+        let all: Vec<Track> = core.lib.read().unwrap().tracks.values().filter(|t| !t.missing).cloned().collect();
+        for t in all {
+            if !wanted() {
+                break;
+            }
+            let Some(at) = loudness::stamp(&t.path) else { continue };
+            if t.loudness.is_some_and(|(s, _)| s == at) {
+                continue;
+            }
+            let l = loudness::measure(&t.path);
+            if loudness::stamp(&t.path) != Some(at) {
+                continue; // o arquivo mudou ou saiu do lugar durante a medição: fica para a próxima
+            }
+            if let Err(e) = with_db(&core, |db| db.save_loudness(&t.id, at, l)) {
+                eprintln!("{e}");
+            }
+            if let Some(t) = core.lib.write().unwrap().tracks.get_mut(&t.id) {
+                t.loudness = Some((at, l));
+            }
+        }
+    }
+}
+
+/// Quantas músicas já foram medidas, e o total.
+#[tauri::command(async)]
+fn level_progress(core: tauri::State<Core>) -> (usize, usize) {
+    let lib = core.lib.read().unwrap();
+    let here = lib.tracks.values().filter(|t| !t.missing);
+    here.fold((0, 0), |(done, all), t| (done + t.loudness.is_some() as usize, all + 1))
 }
 
 // ---------------------------------------------------------------- mudanças nas listas
@@ -269,11 +318,15 @@ struct Prefs {
     phone_folder: Option<PathBuf>,
     /// pares de músicas que não são repetidas, embora pareçam
     distinct: HashSet<(String, String)>,
+    /// nivelar o volume entre as músicas
+    level: bool,
+    /// o celular está com essa opção ligada: as medidas dele saem daqui
+    phone_level: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { lyrics_search: "manual".into(), translation: String::new(), folders: None, subfolders: true, phone_folder: None, distinct: HashSet::new() }
+        Prefs { lyrics_search: "manual".into(), translation: String::new(), folders: None, subfolders: true, phone_folder: None, distinct: HashSet::new(), level: false, phone_level: false }
     }
 }
 
@@ -283,6 +336,9 @@ impl Prefs {
         let all = self.folders.clone().unwrap_or_default();
         let chosen = self.phone_folder.clone().filter(|p| all.contains(p));
         chosen.or_else(|| all.first().cloned()).filter(|p| p.is_dir())
+    }
+    fn measures(&self) -> bool {
+        self.level || self.phone_level
     }
     fn folders(&self) -> Folders {
         Folders { list: self.folders.clone().unwrap_or_default(), sub: self.subfolders }
@@ -314,8 +370,11 @@ fn set_prefs(app: AppHandle, core: tauri::State<Core>, prefs: Prefs) -> Res<()> 
     let all = {
         let mut p = core.prefs.write().unwrap();
         (p.lyrics_search, p.translation) = (prefs.lyrics_search, prefs.translation); // as pastas têm comandos próprios
+        p.level = prefs.level;
         p.clone()
     };
+    core.send(Cmd::Level { on: all.level });
+    core.measure();
     let id = core.last.lock().unwrap().as_ref().and_then(|s| s.id.clone());
     if let Some(id) = id {
         find_lyrics(&app, id);
@@ -854,6 +913,25 @@ impl phone::Host for Desk {
     fn link_changed(&self) {
         let _ = self.app.emit("link", ());
     }
+    fn level(&self, on: bool) {
+        phone_level(&self.app.state::<Core>(), on);
+    }
+}
+
+/// O celular ligou ou desligou "Nivelar o volume": é este PC que mede as músicas para ele.
+fn phone_level(core: &Core, on: bool) {
+    let all = {
+        let mut p = core.prefs.write().unwrap();
+        if p.phone_level == on {
+            return;
+        }
+        p.phone_level = on;
+        p.clone()
+    };
+    if let Err(e) = save_prefs(&core.dir, &all) {
+        eprintln!("{e}");
+    }
+    core.measure();
 }
 
 /// Endereço em que a ligação escuta. Nos testes, só neste PC.
@@ -937,7 +1015,9 @@ fn link_pair_stop(core: tauri::State<Core>) -> Res<()> {
 
 #[tauri::command(async)]
 fn link_forget(core: tauri::State<Core>) -> Res<()> {
-    link(&core)?.forget()
+    link(&core)?.forget()?;
+    phone_level(&core, false);
+    Ok(())
 }
 
 /// Clique em Sincronizar no PC: espera o toque no celular.
@@ -1144,7 +1224,7 @@ fn open_database(dir: &std::path::Path) -> (Option<Db>, Option<String>) {
         Ok(mut db) => {
             let why = db.backup(&dir.join("backup")).err();
             if why.is_none() {
-                if let Err(e) = db.open_history() {
+                if let Err(e) = db.open_history().and_then(|_| db.open_loudness()) {
                     eprintln!("{e}");
                 }
             }
@@ -1209,6 +1289,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     let saved = read_saved(&dir, &lib, session);
     let (jobs, todo) = channel();
+    let (measure, wake) = channel();
+    let leveling = prefs.level;
     let lib = Arc::new(RwLock::new(lib));
     let (tx, rx) = channel();
     app.manage(Core {
@@ -1217,6 +1299,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         lib: lib.clone(),
         tx: Mutex::new(tx.clone()),
         jobs: Mutex::new(jobs.clone()),
+        measure: Mutex::new(measure),
         stale: AtomicBool::new(false),
         prefs: RwLock::new(prefs),
         unsaved: AtomicBool::new(false),
@@ -1249,7 +1332,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let handle = app.handle().clone();
     let plays = jobs.clone();
-    let engine = Engine::new(
+    let mut engine = Engine::new(
         lib,
         tx,
         saved,
@@ -1260,12 +1343,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }),
         Box::new(move |h, done| drop(plays.send(Task::Heard(h, done)))),
     );
+    engine.leveling = leveling;
     std::thread::Builder::new().name("audio".into()).spawn(move || engine.run(rx))?;
     let handle = app.handle().clone();
     std::thread::spawn(move || {
         scan_info(&handle);
         watch(handle.clone(), todo);
     });
+    let handle = app.handle().clone();
+    std::thread::Builder::new().name("volume".into()).spawn(move || measure_all(handle, wake))?;
     Ok(())
 }
 
@@ -1312,7 +1398,7 @@ pub fn run() {
             let _ = jobs.lock().unwrap().send((ctx.app_handle().clone(), req.uri().clone(), responder));
         })
         .invoke_handler(tauri::generate_handler![
-            load, player, heard, heard_stats, cover_color, read_only, edit, undo, rescan, add_files, prefs, set_prefs,
+            load, player, heard, heard_stats, cover_color, read_only, edit, undo, rescan, add_files, prefs, set_prefs, level_progress,
             lyrics_of, lyrics_search, lyrics_use, lyrics_write, lyrics_pick, fullscreen,
             editor_open, editor_text, editor_paste, editor_save, editor_export, editor_dirty, quit,
             settings, folder_add, folder_remove, folder_sub, open_backups,

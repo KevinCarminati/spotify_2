@@ -38,6 +38,8 @@ pub trait Host: Send + Sync {
     fn changed(&self, erased: Vec<String>);
     /// pareamento ou andamento mudaram
     fn link_changed(&self);
+    /// o celular está com "Nivelar o volume" ligado (ou não)
+    fn level(&self, on: bool);
 }
 
 pub type Body = BoxBody<Bytes, std::io::Error>;
@@ -131,11 +133,16 @@ async fn route(link: &Link, host: Arc<dyn Host>, parts: &[&str], req: Request<In
                 /// não muda nada aqui: fica guardada para "Usar a ordem do celular"
                 #[serde(default)]
                 orders: Orders,
+                /// None: app do celular mais antigo
+                level: Option<bool>,
             }
             let mut d: Done = read(req).await?;
             d.orders.retain(|list, ids| is_id(list) && ids.iter().all(|id| is_id(id)));
             let now = with(h, |db| Ok(db.revision()))?;
             link.finish(d.rev.clamp(0, now), d.summary, d.orders).map_err(busy)?;
+            if let Some(on) = d.level {
+                h.level(on);
+            }
             ok(json!({}))
         }
         (Method::GET, ["v1", "library"]) => library(h),
@@ -308,6 +315,7 @@ fn library(h: &dyn Host) -> Answer {
                 "size": size, "hash": hash, "duration": duration, "cover": cover,
                 "lyrics": !t.missing && lyrics::lyrics_path(&t.path).is_file(),
                 "lyricsStamp": if t.missing { 0 } else { lyrics::stamp(&t.path) },
+                "lufs": t.loudness.and_then(|(_, l)| l.lufs),
                 "translations": if t.missing { vec![] } else { lyrics::languages(&t.path) },
             })
         })

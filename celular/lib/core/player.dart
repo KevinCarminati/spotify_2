@@ -76,6 +76,10 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     await session.configure(const AudioSessionConfiguration.music());
     // fone desconectado: pausa (em vez de tocar no alto-falante)
     session.becomingNoisyEventStream.listen((_) => player.pause());
+    // depois de abaixar para uma notificação, o just_audio dobra o volume em vez de voltar ao que era
+    session.interruptionEventStream.listen((e) {
+      if (!e.begin && e.type == AudioInterruptionType.duck) Timer.run(applyLevel);
+    });
   }
 
   /// Soma o tempo tocado até agora e guarda, para o caso de o Android encerrar o app.
@@ -88,6 +92,16 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   void _heard() {
     final p = meter.done();
     if (p != null) unawaited(repo.history.add(p));
+  }
+
+  // ------------------------------------------------ volume nivelado
+  /// Volume em que todas tocam, em LUFS: o mesmo do PC (loudness.rs). No celular só dá para abaixar.
+  static const _target = -14.0;
+
+  /// Acerta o volume para a música atual. Desligado (ou sem a medida): o volume de sempre.
+  Future<void> applyLevel() {
+    final lufs = repo.leveling ? currentTrack?.lufs : null;
+    return player.setVolume(lufs == null ? 1 : pow(10, min(0, _target - lufs) / 20).toDouble());
   }
 
   // ------------------------------------------------ troca sem pausa
@@ -141,6 +155,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     _ahead = null;
     _next = to > pos ? max(0, _next - (to - pos)) : 0;
     pos = to;
+    unawaited(applyLevel());
     final t = currentTrack!;
     Log.write('emendou em ${t.id}');
     current.value = t;
@@ -400,6 +415,8 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
       _ahead = null;
       final src = _source(t);
       Log.write('carregar ${t.id} (${src.runtimeType}, em ${at?.inSeconds ?? 0} s, play=$play)');
+      await applyLevel();
+      if (gen != _loadGen) return;
       await player.setAudioSource(src, initialPosition: at);
     } catch (e, st) {
       Log.write('falha ao carregar ${t.id}', e, st);

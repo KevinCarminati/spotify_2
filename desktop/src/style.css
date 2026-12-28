@@ -354,6 +354,8 @@ dialog.paste { width: min(900px, 92vw); height: min(600px, 86vh); }
 h2 + .setting { border-top: 0; }
 .setting > div:first-child { flex: 1; min-width: 0; }
 .settings .note { color: var(--soft); font-size: 13px; overflow-wrap: anywhere; user-select: text; }
+.measuring { display: block; max-width: 340px; height: 3px; margin-top: 8px; border-radius: 2px; background: #ffffff2b; overflow: hidden; }
+.measuring i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
 .settings .note b { color: #ff8a7a; font-weight: 500; }
 .soft { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 8px; background: #ffffff14; white-space: nowrap; transition: background 0.15s; }
 .soft:hover:enabled { background: #ffffff24; }

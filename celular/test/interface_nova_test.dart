@@ -234,6 +234,42 @@ void main() {
     p.dispose();
   });
 
+  test('volume nivelado: só abaixa, troca junto com a música e desligar volta ao de antes', () async {
+    var r = await open();
+    final json = jsonDecode(await File('${dir.path}/biblioteca.json').readAsString()) as Map<String, dynamic>;
+    for (final t in json['tracks'] as List) {
+      t['lufs'] = {'a': -8.0, 'b': -20.0, 'c': -11.0}[t['id']];
+    }
+    await File('${dir.path}/biblioteca.json').writeAsString(jsonEncode(json));
+    r = await open(fresh: false);
+    expect((r.leveling, r.tracks['a']!.lufs, r.tracks['d']!.lufs), (false, -8.0, null), reason: 'vem desligado');
+    final p = PlayerHandler(r);
+    Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 60));
+    await p.playList(r.resolve('abcd'.split('')), 0);
+    final fake = audio.last!;
+    expect(fake.volume, 1.0);
+    await r.setLeveling(true);
+    await p.applyLevel();
+    expect(fake.volume, closeTo(0.501, 0.001), reason: '6 dB a menos, já nesta música');
+    await p.seek(const Duration(minutes: 2, seconds: 50));
+    await settle();
+    fake.finish();
+    await settle();
+    expect((p.currentTrack!.id, fake.volume), ('b', 1.0), reason: 'emendou numa baixa: fica como é');
+    await p.skipToNext();
+    expect(fake.volume, closeTo(0.708, 0.001));
+    await p.skipToNext();
+    expect((p.currentTrack!.id, fake.volume), ('d', 1.0), reason: 'sem medida, toca como antes');
+    await p.skipToPrevious();
+    await r.setLeveling(false);
+    await p.applyLevel();
+    expect((p.currentTrack!.id, fake.volume), ('c', 1.0));
+    await r.forgetPc();
+    r = await open(fresh: false);
+    expect(r.tracks['a']!.lufs, -8.0, reason: 'a medida fica ao esquecer o PC');
+    p.dispose();
+  });
+
   test('histórico: conta depois de 30 s ouvidos, sem as pausas', () {
     var t = Duration.zero;
     final m = Meter()..clock = () => t;

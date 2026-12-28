@@ -289,7 +289,10 @@ class Repo extends ChangeNotifier {
         Log.write('falha ao guardar ${t.id} ao esquecer o PC', e);
       }
     }
-    final all = {...kept, ...local.tracks};
+    final all = {
+      ...kept,
+      for (final t in local.tracks.values) t.id: t.copyWith(lufs: _pcTracks[t.id]?.lufs), // o volume medido fica
+    };
     local.tracks = all;
     final seen = <String>{};
     local.library = [for (final id in [..._pcLibrary, ...local.library]) if (all.containsKey(id) && seen.add(id)) id];
@@ -903,6 +906,14 @@ class Repo extends ChangeNotifier {
       local.shift[id] = v;
     }
     await _saved();
+  }
+
+  /// "Nivelar o volume": as músicas altas são abaixadas para o volume das outras (opção; desligada por padrão).
+  bool get leveling => prefs.getBool('volume.nivelar') ?? false;
+
+  Future<void> setLeveling(bool v) async {
+    await prefs.setBool('volume.nivelar', v);
+    notifyListeners();
   }
 
   /// Busca a letra sozinho ao tocar (opção nas Configurações; desligada por padrão).

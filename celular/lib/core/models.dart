@@ -24,6 +24,9 @@ class Track {
   /// As do PC (own = false) só ficam no celular como cache, em `musicas/`.
   final bool own;
 
+  /// Volume percebido (LUFS), medido pelo PC. null: ainda não medida.
+  final double? lufs;
+
   /// Caminho do arquivo numa pasta do celular (pasta vigiada). null: arquivo do app.
   final String? path;
 
@@ -47,6 +50,7 @@ class Track {
     this.translations = const [],
     this.lyricsStamp = 0,
     this.own = false,
+    this.lufs,
     this.path,
     this.fpSize,
     this.fpHash,
@@ -61,6 +65,7 @@ class Track {
     bool? own,
     bool? lyrics,
     List<String>? translations,
+    double? lufs,
     String? path,
     int? fpSize,
     String? fpHash,
@@ -80,6 +85,7 @@ class Track {
         translations: translations ?? this.translations,
         lyricsStamp: lyricsStamp,
         own: own ?? this.own,
+        lufs: lufs ?? this.lufs,
         path: path ?? this.path,
         fpSize: fpSize ?? this.fpSize,
         fpHash: fpHash ?? this.fpHash,
@@ -100,6 +106,7 @@ class Track {
         translations: [for (final t in (j['translations'] as List? ?? const [])) t.toString()],
         lyricsStamp: (j['lyricsStamp'] as num?)?.toInt() ?? 0,
         own: j['own'] == true,
+        lufs: (j['lufs'] as num?)?.toDouble(),
         path: j['path'] as String?,
         fpSize: (j['fp_size'] as num?)?.toInt(),
         fpHash: j['fp_hash'] as String?,
@@ -120,6 +127,7 @@ class Track {
         'translations': translations,
         'lyricsStamp': lyricsStamp,
         if (own) 'own': true,
+        if (lufs != null) 'lufs': lufs,
         if (path != null) 'path': path,
         if (fpSize != null) 'fp_size': fpSize,
         if (fpHash != null) 'fp_hash': fpHash,

@@ -97,8 +97,10 @@ impl Library {
         let folder = folders.list.first().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
         let mut lib = Library { folder, ..Default::default() };
         let mut added = HashMap::new();
+        let mut loudness = db.loudness().unwrap_or_default(); // sem a tabela: nada medido
         for (id, path, when) in db.tracks()? {
             let mut t = Track::new(id.clone(), path);
+            t.loudness = loudness.remove(&id);
             if let Some(o) = old.and_then(|l| l.tracks.get(&id)).filter(|o| o.path == t.path && o.scanned) {
                 (t.duration, t.cover, t.scanned) = (o.duration, o.cover, !t.missing);
             }

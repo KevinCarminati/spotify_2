@@ -5,6 +5,7 @@
 //! alguns segundos depois da pausa.
 use crate::history::{Heard, Meter};
 use crate::covers;
+use crate::loudness::{Level, Leveled};
 use crate::library::Library;
 use crate::queue::{Item, Queue, Repeat};
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player as Sink, Source};
@@ -42,6 +43,9 @@ pub enum Cmd {
     Listen { id: String, pos: f64 },
     /// Editor aberto: no fim da música, para em vez de passar para a próxima.
     Hold { on: bool },
+    /// Nivelar o volume entre as músicas (Configurações).
+    #[serde(skip)]
+    Level { on: bool },
     /// Repetidas que saíram: `keep` toma o lugar delas na fila.
     #[serde(skip)]
     Replace { gone: Vec<String>, keep: String },
@@ -134,8 +138,8 @@ pub struct Engine {
     /// a música atual está carregada no `out`
     loaded: bool,
     playing: bool,
-    /// a próxima, já na fila da placa de som, e a duração dela
-    ahead: Option<(Item, f64)>,
+    /// a próxima, já na fila da placa de som, a duração e o ajuste de volume dela
+    ahead: Option<(Item, f64, Level)>,
     /// não abriu: quem avisa é a troca normal
     skip_ahead: Option<u32>,
     /// posição em que a música foi carregada (o rodio conta a partir daí)
@@ -143,6 +147,10 @@ pub struct Engine {
     duration: f64,
     volume: f32,
     muted: bool,
+    /// nivelar o volume entre as músicas
+    pub leveling: bool,
+    /// ajuste da música carregada
+    level: Level,
     view: String,
     paused_at: Instant,
     saved_at: Instant,
@@ -180,6 +188,8 @@ impl Engine {
             duration: 0.0,
             volume: saved.volume.clamp(0.0, 1.0),
             muted: saved.muted,
+            leveling: false,
+            level: Level::new(1.0),
             view: saved.view,
             paused_at: Instant::now(),
             saved_at: Instant::now(),
@@ -274,8 +284,9 @@ impl Engine {
         let path = self.lib.read().unwrap().tracks.get(&next.id).map(|t| t.path.clone());
         match path.map(|p| open(&p, 0.0)) {
             Some(Ok((source, duration))) => {
-                self.out.as_ref().unwrap().sink.append(source);
-                self.ahead = Some((next, duration));
+                let level = Level::new(self.level_of(&next.id));
+                self.out.as_ref().unwrap().sink.append(Leveled::new(source, level.clone()));
+                self.ahead = Some((next, duration, level));
             }
             _ => self.skip_ahead = Some(next.key),
         }
@@ -286,7 +297,8 @@ impl Engine {
         if self.ahead.is_none() || self.out.as_ref().is_none_or(|o| o.sink.len() > 1) {
             return;
         }
-        let (_, duration) = self.ahead.take().unwrap();
+        let (_, duration, level) = self.ahead.take().unwrap();
+        self.level = level;
         self.heard();
         self.queue.next(true, false);
         (self.duration, self.base) = (duration, 0.0);
@@ -297,7 +309,7 @@ impl Engine {
 
     /// A fila mudou depois de a próxima ser aberta: recarrega a atual do mesmo ponto, sem ela.
     fn check_ahead(&mut self) {
-        let Some((item, _)) = &self.ahead else { return };
+        let Some((item, ..)) = &self.ahead else { return };
         if !self.hold && self.queue.peek() == Some(item) {
             return;
         }
@@ -328,6 +340,24 @@ impl Engine {
         if self.muted { 0.0 } else { self.volume }
     }
 
+    /// Quanto mudar o volume desta música para ficar igual ao das outras.
+    fn level_of(&self, id: &str) -> f32 {
+        if !self.leveling {
+            return 1.0;
+        }
+        self.lib.read().unwrap().tracks.get(id).and_then(|t| t.loudness).map_or(1.0, |(_, l)| l.gain())
+    }
+
+    /// Ligou ou desligou: vale já para a que está tocando.
+    fn apply_level(&self) {
+        if let Some(i) = self.queue.current() {
+            self.level.set(self.level_of(&i.id));
+        }
+        if let Some((i, _, level)) = &self.ahead {
+            level.set(self.level_of(&i.id));
+        }
+    }
+
     /// Solta o arquivo e a placa de som, guardando a posição.
     fn unload(&mut self) {
         self.base = self.pos();
@@ -350,11 +380,12 @@ impl Engine {
             self.out = Some(Output { sink: Sink::connect_new(device.mixer()), _device: device });
         }
         let gain = self.gain();
+        self.level = Level::new(self.queue.current().map_or(1.0, |i| self.level_of(&i.id)));
         let out = self.out.as_mut().unwrap();
         // um Sink novo a cada música: trocar e avançar não esperam a anterior esvaziar
         out.sink = Sink::connect_new(out._device.mixer());
         out.sink.set_volume(gain);
-        out.sink.append(source);
+        out.sink.append(Leveled::new(source, self.level.clone()));
         (self.ahead, self.skip_ahead) = (None, None);
         self.duration = duration;
         self.base = pos;
@@ -512,6 +543,10 @@ impl Engine {
                 }
             }
             Cmd::Hold { on } => self.hold = on,
+            Cmd::Level { on } => {
+                self.leveling = on;
+                self.apply_level();
+            }
             Cmd::Replace { gone, keep } => {
                 let current = self.queue.current().is_some_and(|i| gone.contains(&i.id));
                 self.meter.replace(&gone, &keep);
@@ -611,7 +646,7 @@ impl Engine {
 
 /// Abre o arquivo já na posição pedida. O `File` do Rust permite que outros renomeiem ou apaguem
 /// o arquivo enquanto ele toca (FILE_SHARE_DELETE), ao contrário do pygame.
-fn open(path: &Path, pos: f64) -> Result<(Decoder<BufReader<File>>, f64), String> {
+pub fn open(path: &Path, pos: f64) -> Result<(Decoder<BufReader<File>>, f64), String> {
     let file = File::open(path).map_err(|_| "arquivo não encontrado".to_string())?;
     let len = file.metadata().map_err(|e| e.to_string())?.len();
     let ext = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();

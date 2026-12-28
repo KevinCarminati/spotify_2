@@ -1,5 +1,6 @@
 //! Música: título, artista e número tirados do nome do arquivo ("0001 - Artista - Título.mp3"),
 //! com as mesmas regras do app em Python (spotify2/track.py).
+use crate::loudness::{Loudness, Stamp};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -19,6 +20,9 @@ pub struct Track {
     /// duração e capa já foram lidas do arquivo
     #[serde(skip)]
     pub scanned: bool,
+    /// volume medido, para nivelar; None = ainda não medida
+    #[serde(skip)]
+    pub loudness: Option<(Stamp, Loudness)>,
 }
 
 impl Track {
@@ -26,7 +30,7 @@ impl Track {
         let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let (num, artist, title) = parse_name(&stem);
         let missing = !path.is_file();
-        Track { id, path, num, title, artist, duration: 0.0, cover: false, missing, scanned: false }
+        Track { id, path, num, title, artist, duration: 0.0, cover: false, missing, scanned: false, loudness: None }
     }
 
     pub fn order_key(&self) -> (u64, String) {
