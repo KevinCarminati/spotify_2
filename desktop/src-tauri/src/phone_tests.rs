@@ -41,7 +41,7 @@ fn nomes_de_arquivo_seguros() {
 #[test]
 fn so_entra_musica_de_verdade() {
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/audio");
-    for ext in ["mp3", "flac", "ogg", "wav"] {
+    for ext in ["mp3", "flac", "ogg", "wav", "m4a"] {
         assert!(looks_like_audio(&base.join(format!("tom.{ext}")), ext), "{ext}");
     }
     assert!(!looks_like_audio(&base.join("tom.wav"), "mp3"), "extensão trocada");

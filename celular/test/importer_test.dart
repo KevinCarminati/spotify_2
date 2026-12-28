@@ -57,9 +57,20 @@ void main() {
 
   /// Arquivo falso de [n] bytes com a assinatura do formato no começo.
   List<int> audio(String ext, int n, int fill) {
-    final sig = {'mp3': 'ID3', 'flac': 'fLaC', 'ogg': 'OggS'}[ext]!.codeUnits;
+    final sig = {'mp3': 'ID3', 'flac': 'fLaC', 'ogg': 'OggS', 'm4a': '\x00\x00\x00\x20ftypM4A '}[ext]!.codeUnits;
     return [...sig, ...List.filled(n - sig.length, fill)];
   }
+
+  test('M4A: entra pelo conteúdo, não pelo nome', () async {
+    final repo = await Repo.open();
+    await repo.startPhoneOnly();
+    final (r, ids) = await repo.addFiles([
+      ('0001 - A - Um.m4a', bytes(audio('m4a', 40000, 1))),
+      ('Falsa.m4a', bytes(audio('mp3', 30000, 2))),
+      ('Curta.m4a', bytes([0, 0, 0])),
+    ]);
+    expect((r.added, r.failed, repo.tracks[ids.single]!.ext), (1, 2, 'm4a'));
+  });
 
   test('escolher arquivos: copia, não repete e recusa formato errado', () async {
     final repo = await Repo.open();

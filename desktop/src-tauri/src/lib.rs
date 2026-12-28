@@ -10,6 +10,7 @@ mod link;
 mod loudness;
 mod lrclib;
 mod lyrics;
+mod mp4;
 mod organize;
 mod phone;
 mod player;

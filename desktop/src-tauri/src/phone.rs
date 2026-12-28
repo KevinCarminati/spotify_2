@@ -430,6 +430,7 @@ fn looks_like_audio(path: &Path, ext: &str) -> bool {
         "wav" => head.starts_with(b"RIFF") && &head[8..] == b"WAVE",
         "ogg" => head.starts_with(b"OggS"),
         "flac" => id3 || head.starts_with(b"fLaC"),
+        "m4a" => &head[4..8] == b"ftyp",
         _ => false,
     };
     read.is_ok() && sign && covers::info(path).duration > 0.0

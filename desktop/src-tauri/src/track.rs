@@ -4,7 +4,7 @@ use crate::loudness::{Loudness, Stamp};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-pub const AUDIO_EXTS: [&str; 4] = ["mp3", "wav", "ogg", "flac"];
+pub const AUDIO_EXTS: [&str; 5] = ["mp3", "wav", "ogg", "flac", "m4a"];
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Track {

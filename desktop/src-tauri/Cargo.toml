@@ -28,7 +28,7 @@ qrcode = { version = "0.14", default-features = false }
 rand = "0.10.5"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 regex = "1.13.2"
-rodio = { version = "0.23.0", default-features = false, features = ["playback", "mp3", "flac", "vorbis", "wav"] }
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "mp3", "flac", "vorbis", "wav", "mp4", "symphonia-alac"] }
 rusqlite = { version = "0.44.0", features = ["bundled", "backup"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
 serde = { version = "1.0.230", features = ["derive"] }

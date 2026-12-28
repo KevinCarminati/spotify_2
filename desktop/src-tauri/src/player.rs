@@ -7,11 +7,12 @@ use crate::history::{Heard, Meter};
 use crate::covers;
 use crate::loudness::{Level, Leveled};
 use crate::library::Library;
+use crate::mp4;
 use crate::queue::{Item, Queue, Repeat};
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player as Sink, Source};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Seek};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, RwLock};
@@ -646,10 +647,12 @@ impl Engine {
 
 /// Abre o arquivo já na posição pedida. O `File` do Rust permite que outros renomeiem ou apaguem
 /// o arquivo enquanto ele toca (FILE_SHARE_DELETE), ao contrário do pygame.
-pub fn open(path: &Path, pos: f64) -> Result<(Decoder<BufReader<File>>, f64), String> {
-    let file = File::open(path).map_err(|_| "arquivo não encontrado".to_string())?;
+pub fn open(path: &Path, pos: f64) -> Result<(Song, f64), String> {
+    let mut file = File::open(path).map_err(|_| "arquivo não encontrado".to_string())?;
     let len = file.metadata().map_err(|e| e.to_string())?.len();
     let ext = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    let edges = if ext == "m4a" { mp4::edges(&mut file) } else { None };
+    file.rewind().map_err(|e| e.to_string())?;
     let mut dec = Decoder::builder()
         .with_data(BufReader::with_capacity(64 * 1024, file))
         .with_byte_len(len)
@@ -657,14 +660,56 @@ pub fn open(path: &Path, pos: f64) -> Result<(Decoder<BufReader<File>>, f64), St
         .with_hint(&ext)
         .build()
         .map_err(|_| "formato não reconhecido ou arquivo estragado".to_string())?;
-    let mut duration = covers::info(path).duration;
+    let mut duration = edges.map_or_else(|| covers::info(path).duration, |e| e.length);
     if duration <= 0.0 {
         duration = dec.total_duration().map_or(0.0, |d| d.as_secs_f64());
     }
+    let (rate, channels) = (dec.sample_rate().get() as f64, dec.channels().get() as u64);
+    let start = edges.map_or(0.0, |e| e.start);
     if pos > 0.0 {
-        dec.try_seek(Duration::from_secs_f64(pos)).map_err(|e| format!("{e:?}"))?;
+        dec.try_seek(Duration::from_secs_f64(start + pos)).map_err(|e| format!("{e:?}"))?;
+    } else {
+        let skip = (start * rate).round() as u64 * channels;
+        dec.by_ref().take(skip as usize).for_each(drop);
     }
-    Ok((dec, duration))
+    let left = edges.map(|e| ((e.length - pos).max(0.0) * rate).round() as u64 * channels);
+    Ok((Song { dec, left }, duration))
+}
+
+/// O som de um arquivo, sem o silêncio que o formato põe no fim.
+pub struct Song {
+    dec: Decoder<BufReader<File>>,
+    /// quantas amostras faltam, quando o arquivo diz
+    left: Option<u64>,
+}
+
+impl Iterator for Song {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        if let Some(n) = &mut self.left {
+            *n = n.checked_sub(1)?;
+        }
+        self.dec.next()
+    }
+}
+
+impl Source for Song {
+    fn current_span_len(&self) -> Option<usize> {
+        let n = self.dec.current_span_len();
+        match self.left {
+            Some(left) => Some(n.map_or(left as usize, |n| n.min(left as usize))),
+            None => n,
+        }
+    }
+    fn channels(&self) -> rodio::ChannelCount {
+        self.dec.channels()
+    }
+    fn sample_rate(&self) -> rodio::SampleRate {
+        self.dec.sample_rate()
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        self.dec.total_duration()
+    }
 }
 
 #[cfg(test)]
@@ -681,7 +726,7 @@ mod tests {
     }
 
     /// Frequência aproximada, contando passagens por zero em 0,5 s do canal esquerdo.
-    fn hz(dec: &mut Decoder<BufReader<File>>) -> f32 {
+    fn hz(dec: &mut Song) -> f32 {
         let (ch, rate) = (dec.channels().get() as usize, dec.sample_rate().get() as usize);
         let s: Vec<f32> = dec.take(rate * ch / 2).step_by(ch).collect();
         assert_eq!(s.len(), rate / 2);
@@ -691,7 +736,7 @@ mod tests {
     /// O que sai na placa de som quando uma música emenda na outra: nem silêncio, nem trecho a menos.
     #[test]
     fn emenda_sem_pausa() {
-        for (a, b) in [("wav", "wav"), ("flac", "flac"), ("mp3", "mp3"), ("ogg", "ogg"), ("mp3", "flac")] {
+        for (a, b) in [("wav", "wav"), ("flac", "flac"), ("mp3", "mp3"), ("ogg", "ogg"), ("mp3", "flac"), ("m4a", "m4a"), ("m4a", "mp3"), ("flac", "m4a")] {
             let (sink, out) = Sink::new();
             let (first, second) = (open(&sample(a), 9.0).unwrap().0, open(&sample(b), 0.0).unwrap().0);
             let (ch, rate) = (first.channels().get() as usize, first.sample_rate().get() as usize);
@@ -711,8 +756,8 @@ mod tests {
     }
 
     #[test]
-    fn quatro_formatos_tocam_e_avancam() {
-        for ext in ["mp3", "flac", "ogg", "wav"] {
+    fn formatos_tocam_e_avancam() {
+        for ext in ["mp3", "flac", "ogg", "wav", "m4a"] {
             let (mut d, dur) = open(&sample(ext), 1.0).unwrap();
             assert!((dur - 10.0).abs() < 0.2, "{ext}: duração {dur}");
             let f = hz(&mut d);
@@ -724,7 +769,7 @@ mod tests {
 
     #[test]
     fn precisao_do_avanco() {
-        for ext in ["mp3", "flac", "ogg", "wav"] {
+        for ext in ["mp3", "flac", "ogg", "wav", "m4a"] {
             // a partir de 4,8 s, a troca de tom tem que aparecer 0,2 s depois
             let (d, _) = open(&sample(ext), 4.8).unwrap();
             let (ch, rate) = (d.channels().get() as usize, d.sample_rate().get() as usize);

@@ -9,8 +9,8 @@ import 'local.dart';
 import 'log.dart';
 import 'models.dart';
 
-/// Formatos aceitos (os mesmos do PC: spotify2/constants.py AUDIO_EXTS).
-const audioExts = {'mp3', 'wav', 'ogg', 'flac'};
+/// Formatos aceitos (os mesmos do PC: desktop/src-tauri/src/track.rs AUDIO_EXTS).
+const audioExts = {'mp3', 'wav', 'ogg', 'flac', 'm4a'};
 
 /// Trecho lido para a impressão digital (igual ao FP_BYTES do PC).
 const fpBytes = 16384;
@@ -52,7 +52,7 @@ Future<(int, String)> fingerprint(File f) async {
 }
 
 /// O arquivo começa com a assinatura do formato da extensão? (MP3: "ID3" ou cabeçalho de
-/// quadro; WAV: "RIFF....WAVE"; OGG: "OggS"; FLAC: "fLaC"). Recusa arquivos que só têm o
+/// quadro; WAV: "RIFF....WAVE"; OGG: "OggS"; FLAC: "fLaC"; M4A: "ftyp" depois do tamanho). Recusa arquivos que só têm o
 /// nome de música. O PC confere de novo ao receber (e também lê a duração).
 Future<bool> looksLikeAudio(File f, String ext) async {
   List<int> h;
@@ -76,6 +76,8 @@ Future<bool> looksLikeAudio(File f, String ext) async {
       return starts('OggS');
     case 'flac':
       return starts('fLaC') || starts('ID3');
+    case 'm4a':
+      return h.length >= 8 && String.fromCharCodes(h.sublist(4, 8)) == 'ftyp';
   }
   return false;
 }

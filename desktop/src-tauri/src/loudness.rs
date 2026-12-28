@@ -285,13 +285,15 @@ mod tests {
     }
 
     #[test]
-    fn os_quatro_formatos() {
+    fn todos_os_formatos() {
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/audio");
         // valores do ffmpeg: -af ebur128=dualmono=true
-        for (ext, want) in [("wav", -9.6), ("flac", -9.6), ("mp3", -10.0), ("ogg", -9.6)] {
+        for (ext, want) in [("wav", -9.6), ("flac", -9.6), ("mp3", -10.0), ("ogg", -9.6), ("m4a", -9.6)] {
             let l = measure(&base.join(format!("tom.{ext}"))).lufs.unwrap();
             assert!((l - want).abs() < 0.1, "{ext}: {l}");
         }
+        let lossless = measure(&base.join("alac.m4a")).lufs.unwrap(); // Apple Lossless, também em .m4a
+        assert!((lossless + 9.6).abs() < 0.1, "{lossless}");
         assert_eq!(measure(&base.join("nada.mp3")).lufs, None);
     }
 

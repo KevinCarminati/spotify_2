@@ -199,7 +199,7 @@ void main() {
       await phone();
       await r.startPhoneOnly();
       Stream<List<int>> Function() read(String n) => () => File('$profile/celular/$n').openRead();
-      final (_, ids) = await r.addFiles([('Nome diferente.mp3', read('Nome diferente.mp3')), ('Novo - Do celular.flac', read('Novo - Do celular.flac'))]);
+      final (_, ids) = await r.addFiles([('Nome diferente.mp3', read('Nome diferente.mp3')), ('Novo - Do celular.m4a', read('Novo - Do celular.m4a'))]);
       final mine = await r.createPlaylist('Minha');
       await r.addToPlaylist(mine, ids);
       await r.toggleFavorite(ids.last);
@@ -219,7 +219,7 @@ void main() {
       expect(on('Favoritas'), 'Dois|Do celular');
       await pc.settle();
       expect(await pc.songs('Minha'), ['Tres', 'Do celular']);
-      expect((file('Novo - Do celular.flac'), file('Novo - Do celular.lrc'), file('Nome diferente.mp3')), (true, true, false));
+      expect((file('Novo - Do celular.m4a'), file('Novo - Do celular.lrc'), file('Nome diferente.mp3')), (true, true, false));
       expect((await pc.call('link_info') as Map)['pending'], 0);
     });
 
