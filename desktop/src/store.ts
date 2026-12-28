@@ -13,8 +13,21 @@ export type Track = {
   title: string;
   artist: string;
   duration: number;
+  /** tem capa: a do arquivo ou a do álbum */
   cover: boolean;
+  /** capa do álbum guardada pelo app; null se a música tem a dela */
+  art: string | null;
   missing: boolean;
+};
+export type Album = {
+  /** "file:…": só está escrito nos arquivos */
+  id: string;
+  name: string;
+  artist: string;
+  year: number | null;
+  hand: boolean;
+  art: string | null;
+  songs: { id: string; n: number | null }[];
 };
 export type Playlist = { id: string; name: string; favorites: boolean; tracks: string[] };
 export type QueueItem = { key: number; id: string };
@@ -101,14 +114,23 @@ export const pairing = value(false);
 export const syncing = value<"wait" | "late" | "done" | null>(null);
 /** busca global; `focus` aumenta a cada Ctrl+K, para o cursor voltar ao campo */
 export const searching = value({ text: "", focus: 0 });
-/** páginas de artista abertas, uma por cima da outra; por baixo fica a tela de onde se veio, como estava */
-export const artists = value<string[]>([]);
-export function showArtist(name: string) {
+/** null: ainda não lidos */
+export const albums = value<Album[] | null>(null);
+/** aumenta quando os álbuns precisam ser lidos de novo */
+export const albumsAgain = value(0);
+/** janela "Definir álbum" ou "Corrigir álbum" */
+export const defining = value<{ tracks: Track[] } | { album: Album } | null>(null);
+/** páginas abertas uma por cima da outra (artista, álbum, "Sem álbum"); por baixo fica a tela de onde se veio, como estava */
+export type Over = { artist: string } | { album: string } | { loose: true };
+export const over = value<Over[]>([]);
+export const overKey = (o: Over) => ("artist" in o ? `artista:${plain(o.artist)}` : "album" in o ? `album:${o.album}` : "sem-album");
+export function showOver(o: Over) {
   if (lyricsAt.get() === "center" || lyricsAt.get() === "full") showLyrics(null); // a letra está por cima
-  const now = artists.get();
-  if (plain(now[now.length - 1] ?? "") !== plain(name)) artists.set([...now, name].slice(-8));
+  const now = over.get();
+  if (!now.length || overKey(now[now.length - 1]) !== overKey(o)) over.set([...now, o].slice(-8));
 }
-export const closeArtist = () => artists.set(artists.get().slice(0, -1));
+export const showArtist = (artist: string) => showOver({ artist });
+export const closeOver = () => over.set(over.get().slice(0, -1));
 /** onde a letra está aberta */
 export type Place = "center" | "side" | "full";
 export const lyricsAt = value<Place | null>(null);
@@ -301,13 +323,14 @@ export async function start() {
     }),
     listen<Playlist[]>("playlists", (e) => library.set({ ...library.get(), playlists: e.payload })),
     listen<string>("lyrics", () => lyricsVersion.set(lyricsVersion.get() + 1)),
+    listen("albums", () => albumsAgain.set(albumsAgain.get() + 1)),
     listen<string>("error", (e) => notify(e.payload)),
     listen<[string, number, boolean][]>("info", (e) => {
       const lib = library.get();
       const tracks = new Map(lib.tracks);
       for (const [id, duration, cover] of e.payload) {
         const t = tracks.get(id);
-        if (t) tracks.set(id, { ...t, duration, cover });
+        if (t) tracks.set(id, { ...t, duration, cover: cover || !!t.art, art: cover ? null : t.art });
       }
       library.set({ ...lib, tracks });
     }),
@@ -321,7 +344,7 @@ export async function start() {
 }
 type Snapshot = { name: string; folder: string; tracks: Track[]; order: string[]; playlists: Playlist[] };
 const open = (s: Snapshot) =>
-  library.set({ ...s, ready: true, tracks: new Map(s.tracks.map((t) => [t.id, t])) });
+  library.set({ ...s, ready: true, tracks: new Map(s.tracks.map((t) => [t.id, { ...t, cover: t.cover || !!t.art, art: t.cover ? null : t.art }])) });
 
 export const fmt = (sec: number) => {
   const s = Math.max(0, Math.floor(sec));

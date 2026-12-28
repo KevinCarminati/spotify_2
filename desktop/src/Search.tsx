@@ -1,10 +1,11 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Heart, Search as Lens, X } from "lucide-react";
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { SomeAlbums } from "./Albums";
 import { Art } from "./Art";
 import { ArtistLinks, artistsOf, everySong, Hit } from "./Artists";
 import { songMenu } from "./songMenu";
-import { fmt, library, menu, notify, plain, plural, searching, send, showArtist, state, useValue, type Track } from "./store";
+import { albums, fmt, library, menu, notify, plain, plural, searching, send, showArtist, state, useValue, type Track } from "./store";
 
 const ROW = 56;
 const SONGS = 5; // quantas aparecem antes de "Ver todas"
@@ -80,6 +81,7 @@ export function Search({ covered, onView }: { covered: boolean; onView: (id: str
   const lib = useValue(library);
   const { text, focus } = useValue(searching);
   const query = useDeferredValue(text);
+  const records = useValue(albums);
   const [all, setAll] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const scroller = useRef<HTMLElement>(null);
@@ -92,8 +94,9 @@ export function Search({ covered, onView }: { covered: boolean; onView: (id: str
 
   // tudo o que aparece em alguma lista, com o texto da busca já pronto
   const songs = useMemo(() => {
-    return everySong(lib).map((t) => ({ t, title: plain(t.title), hay: plain(`${t.title} ${t.artist}`), artists: artistsOf(t.artist) }));
-  }, [lib]);
+    const inside = new Map(records?.flatMap((a) => a.songs.map((x) => [x.id, a.name] as const)));
+    return everySong(lib).map((t) => ({ t, title: plain(t.title), hay: plain(`${t.title} ${t.artist} ${inside.get(t.id) ?? ""}`), artists: artistsOf(t.artist) }));
+  }, [lib, records]);
   const words = useMemo(() => plain(query).split(/\s+/).filter(Boolean), [query]);
   const found = useMemo(() => {
     const has = (s: string) => words.every((w) => s.includes(w));
@@ -111,16 +114,17 @@ export function Search({ covered, onView }: { covered: boolean; onView: (id: str
     return {
       tracks: hits.map((s) => s.t),
       artists: [...artists.values()].sort((a, b) => b.tracks.length - a.tracks.length),
+      albums: (records ?? []).filter((a) => has(plain(a.name))),
       lists: lib.playlists.filter((p) => has(plain(p.favorites ? "Favoritas" : p.name))),
     };
-  }, [songs, words, lib.playlists]);
+  }, [songs, words, lib.playlists, records]);
   const change = (text: string) => (searching.set({ ...searching.get(), text }), setAll(false));
 
   return (
     <main className="panel search-page" ref={scroller} inert={covered}>
       <label className="search">
         <Lens size={18} />
-        <input ref={input} value={text} placeholder="Músicas, artistas e playlists" aria-label="Buscar em toda a biblioteca" spellCheck={false}
+        <input ref={input} value={text} placeholder="Músicas, artistas, álbuns e playlists" aria-label="Buscar em toda a biblioteca" spellCheck={false}
           onChange={(e) => change(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Escape") change("");
@@ -133,7 +137,8 @@ export function Search({ covered, onView }: { covered: boolean; onView: (id: str
         {text ? <button title="Limpar" onClick={() => change("")}><X size={17} /></button> : <kbd>Ctrl+K</kbd>}
       </label>
       {!found ? <p className="note wait">Procure em toda a biblioteca, sem precisar abrir a lista certa.</p>
-        : !found.tracks.length && !found.artists.length && !found.lists.length ? <p className="note wait">Nada encontrado para “{query}”.</p> : <>
+        : !found.tracks.length && !found.artists.length && !found.lists.length && !found.albums.length ? <p className="note wait">Nada encontrado para “{query}”.</p> : <>
+          {found.albums.length > 0 && <section aria-label="Álbuns"><h2>Álbuns</h2><SomeAlbums key={query} items={found.albums} /></section>}
           {found.tracks.length > 0 && (
             <section aria-label="Músicas">
               <h2>Músicas</h2>

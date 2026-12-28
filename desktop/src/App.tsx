@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
+import { Albums, EditAlbum, Loose, useAlbums } from "./Albums";
 import { tone } from "./Art";
 import { autoOf, useAutos } from "./autos";
 import { NowPlaying } from "./NowPlaying";
@@ -16,7 +17,7 @@ import { LyricsSearch } from "./LyricsSearch";
 import { Organize } from "./Organize";
 import { Pair, SyncDialog, watchPhone } from "./Phone";
 import {
-  artists, ask, drag, editing, FAVORITES, lastPlace, library, lyricsAt, lyricsSearch, menu, naming, pairing, plain, rescan, searching, send, showLyrics, state, syncing, toast, undo, useValue,
+  ask, defining, drag, editing, FAVORITES, lastPlace, library, lyricsAt, lyricsSearch, menu, naming, over, overKey, pairing, rescan, searching, send, showLyrics, state, syncing, toast, undo, useValue,
 } from "./store";
 import { Sound } from "./Sound";
 import { TrackList } from "./TrackList";
@@ -35,7 +36,8 @@ function useSaved<T>(key: string, initial: T) {
 /** Tinge o fundo com a cor da capa (ou com o tom da música, se ela não tiver capa). */
 function useTint() {
   const id = useValue(state).id;
-  const cover = useValue(library).tracks.get(id ?? "")?.cover;
+  const track = useValue(library).tracks.get(id ?? "");
+  const cover = track && (track.art ?? track.cover);
   useEffect(() => {
     if (!id) return;
     let live = true;
@@ -97,12 +99,13 @@ export function App() {
   const sync = useValue(syncing);
   useEffect(watchPhone, []);
   const [page, setPage] = useState<Page | null>(null);
-  const people = useValue(artists);
+  const above = useValue(over);
+  const album = useValue(defining);
   const behind = lyrics === "center" || lyrics === "full"; // a letra está por cima da lista
-  const covered = behind || people.length > 0;
+  const covered = behind || above.length > 0;
   const uncover = () => {
     if (behind) showLyrics(null);
-    if (people.length) artists.set([]);
+    if (above.length) over.set([]);
   };
   const go = (id: string) => {
     uncover();
@@ -128,20 +131,24 @@ export function App() {
   const view = !lib.ready || saved === FAVORITES || autoOf(saved) || lib.playlists.some((p) => p.id === saved) ? saved : "biblioteca";
   useTint();
   useAutos();
+  useAlbums();
   useShortcuts();
   return (
     <div className="app" data-editing={edited ? "" : undefined} data-small={small || undefined} data-panel={panel || lyrics === "side" || undefined} data-lyrics={lyrics ?? undefined}
       data-dragging={dragging ? "" : undefined}>
-      <Sidebar view={people.length ? "" : view} onView={go} small={small} onSmall={() => setSmall(!small)}
-        page={people.length ? null : page} onPage={open} />
+      <Sidebar view={above.length ? "" : view} onView={go} small={small} onSmall={() => setSmall(!small)}
+        page={above.length && page !== "albums" ? null : page} onPage={open} />
       {page === "settings" ? <Settings covered={covered} />
         : page === "search" ? <Search covered={covered} onView={go} />
         : page === "sound" ? <Sound covered={covered} onView={go} />
+        : page === "albums" ? <Albums covered={covered} />
         : page === "organize" ? <Organize covered={covered} />
         : <TrackList key={view} view={view} onView={go} covered={covered} />}
-      {people.map((name, i) => (
-        <TrackList key={`${i} ${name}`} artist={name} view={`artista:${plain(name)}`} onView={go} covered={behind || i < people.length - 1} />
-      ))}
+      {above.map((o, i) => {
+        const under = behind || i < above.length - 1;
+        const key = `${i} ${overKey(o)}`;
+        return "loose" in o ? <Loose key={key} covered={under} /> : <TrackList key={key} {...o} view={overKey(o)} onView={go} covered={under} />;
+      })}
       {panel && lyrics !== "side" && <NowPlaying />}
       {lyrics && <LyricsPanel place={lyrics} />}
       {edited && <Editor key={edited} id={edited} />}
@@ -152,6 +159,7 @@ export function App() {
       {openMenu && <Menu at={openMenu} onClose={() => menu.set(null)} />}
       {lyricsFor && <LyricsSearch key={lyricsFor} id={lyricsFor} onClose={() => lyricsSearch.set(null)} />}
       {renaming && <EditName key={renaming.id} song={renaming} onClose={() => naming.set(null)} />}
+      {album && <EditAlbum at={album} onClose={() => defining.set(null)} />}
       {connecting && <Pair onClose={() => pairing.set(false)} />}
       {sync && <SyncDialog step={sync} />}
       {question && <Prompt ask={question} onClose={() => ask.set(null)} />}

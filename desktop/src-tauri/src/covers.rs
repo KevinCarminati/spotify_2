@@ -2,6 +2,7 @@
 //! vai para a interface (uma capa de 3000×3000 ocupa uns 36 MB depois de aberta).
 use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, DynamicImage, ImageReader, Limits};
 use lofty::prelude::*;
+use lofty::tag::ItemKey;
 use lofty::{config::ParseOptions, probe::Probe};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -12,6 +13,29 @@ pub const SIZES: [u32; 2] = [96, 480];
 pub struct Info {
     pub duration: f64,
     pub cover: bool,
+    pub tags: Option<Tags>,
+}
+
+/// O álbum, quando está escrito no arquivo.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tags {
+    pub album: String,
+    /// artista do álbum; vazio se não disser
+    pub artist: String,
+    pub year: Option<u32>,
+    pub n: Option<u32>,
+}
+
+fn tags(f: &lofty::file::TaggedFile) -> Option<Tags> {
+    let get = |k: ItemKey| f.tags().iter().find_map(|t| t.get_string(k)).map(str::trim).filter(|s| !s.is_empty());
+    // "2020-05-01" e "3/12": só o primeiro número interessa
+    let number = |s: &str| s.split(|c: char| !c.is_ascii_digit()).next().and_then(|n| n.parse::<u32>().ok()).filter(|n| *n > 0);
+    Some(Tags {
+        album: get(ItemKey::AlbumTitle)?.to_string(),
+        artist: get(ItemKey::AlbumArtist).unwrap_or_default().to_string(),
+        year: get(ItemKey::RecordingDate).or_else(|| get(ItemKey::Year)).and_then(number).filter(|y| (1000..=9999).contains(y)),
+        n: get(ItemKey::TrackNumber).and_then(number).filter(|n| *n < 10000),
+    })
 }
 
 /// A capa como está no arquivo.
@@ -27,8 +51,9 @@ pub fn info(path: &Path) -> Info {
         Ok(f) => Info {
             duration: f.properties().duration().as_secs_f64(),
             cover: f.tags().iter().any(|t| !t.pictures().is_empty()),
+            tags: tags(&f),
         },
-        Err(_) => Info { duration: 0.0, cover: false },
+        Err(_) => Info { duration: 0.0, cover: false, tags: None },
     }
 }
 
@@ -40,11 +65,20 @@ fn thumb_path(dir: &Path, id: &str, path: &Path, size: u32) -> Option<PathBuf> {
 
 /// Caminho da miniatura, criando os dois tamanhos na primeira vez.
 pub fn thumb(dir: &Path, id: &str, path: &Path, size: u32) -> Option<PathBuf> {
-    let file = thumb_path(dir, id, path, size)?;
+    make(dir, |s| thumb_path(dir, id, path, s), size, || picture(path))
+}
+
+/// Miniatura de uma capa guardada pelo app.
+pub fn art_thumb(dir: &Path, art: &str, path: &Path, size: u32) -> Option<PathBuf> {
+    make(dir, |s| Some(dir.join(format!("capa-{art}-{s}.jpg"))), size, || std::fs::read(path).ok())
+}
+
+fn make(dir: &Path, name: impl Fn(u32) -> Option<PathBuf>, size: u32, load: impl FnOnce() -> Option<Vec<u8>>) -> Option<PathBuf> {
+    let file = name(size)?;
     if file.is_file() {
         return Some(file);
     }
-    let mut reader = ImageReader::new(Cursor::new(picture(path)?)).with_guessed_format().ok()?;
+    let mut reader = ImageReader::new(Cursor::new(load()?)).with_guessed_format().ok()?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(8000);
     limits.max_image_height = Some(8000);
@@ -57,7 +91,7 @@ pub fn thumb(dir: &Path, id: &str, path: &Path, size: u32) -> Option<PathBuf> {
         let mut out = Vec::new();
         let rgb = DynamicImage::ImageRgb8(img.to_rgb8());
         rgb.write_with_encoder(JpegEncoder::new_with_quality(&mut out, 85)).ok()?;
-        let dst = thumb_path(dir, id, path, s)?;
+        let dst = name(s)?;
         let tmp = dst.with_extension(format!("{:x}.tmp", rand::random::<u32>()));
         std::fs::write(&tmp, out).ok()?;
         std::fs::rename(&tmp, &dst).ok()?;

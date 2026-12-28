@@ -1,16 +1,17 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
-  ArrowDownToLine, ArrowLeft, ArrowUpToLine, ChevronDown, ChevronUp, Clock3, Ellipsis, Hash, Heart, ListPlus, Pause, Play, RefreshCw, Search, Shuffle, X,
+  ArrowDownToLine, ArrowLeft, ArrowUpToLine, ChevronDown, ChevronUp, Clock3, Ellipsis, Hash, Heart, ListMinus, ListPlus, Pause, Pencil, Play, RefreshCw, Search, Shuffle, X,
 } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { Art } from "./Art";
+import { albumPic, removeFromAlbum, SomeAlbums } from "./Albums";
 import { ArtistLinks, artistsOf, everySong } from "./Artists";
 import { autoOf, autos, DAYS, emptyText, savedName } from "./autos";
 import type { Item } from "./Menu";
 import { listActions } from "./Sidebar";
 import { editName, songMenu } from "./songMenu";
 import {
-  addTo, ask, askNewList, closeArtist, drag as dragging, everyTick, favorite, FAVORITES, fmt, library, menu, moveIn, notify, plain,
+  addTo, albums, ask, askNewList, closeOver, defining, drag as dragging, everyTick, favorite, FAVORITES, fmt, library, menu, moveIn, notify, plain,
   plural, removeFrom, reorder, rescan, send, showArtist, state, useValue, type Track,
 } from "./store";
 
@@ -19,8 +20,8 @@ const BAR = 104; // altura do topo fixo (.sticky)
 const DRAG_START = 5; // quanto o mouse anda até virar arrasto (menos que isso é clique)
 const EDGE = 56; // faixa perto das bordas que rola a lista durante o arrasto
 type Sort = { by: "num" | "title" | "artist" | "duration"; desc: boolean } | null;
-/** `key` diferencia a mesma música repetida na lista; `n` é a posição nela, que não muda ao ordenar a tela */
-type Line = { t: Track; key: string; n: number };
+/** `key` diferencia a mesma música repetida na lista; `n` é a posição nela (ou o número da faixa), que não muda ao ordenar a tela */
+type Line = { t: Track; key: string; n: number | "–" };
 
 function Equalizer() {
   const ref = useRef<HTMLSpanElement>(null);
@@ -101,8 +102,8 @@ function Partners({ tracks, me }: { tracks: Track[]; me: string }) {
 }
 const PARTNERS = 6;
 
-/** Lista de músicas: a biblioteca, uma playlist, uma lista automática ou, com `artist`, a página dele. */
-export function TrackList({ view, artist, onView, covered }: { view: string; artist?: string; onView: (id: string) => void; covered: boolean }) {
+/** Lista de músicas: a biblioteca, uma playlist, uma lista automática ou a página de um artista ou de um álbum (pelo ID). */
+export function TrackList({ view, artist, album, onView, covered }: { view: string; artist?: string; album?: string; onView: (id: string) => void; covered: boolean }) {
   const lib = useValue(library);
   const s = useValue(state);
   const [query, setQuery] = useState("");
@@ -124,22 +125,27 @@ export function TrackList({ view, artist, onView, covered }: { view: string; art
   const made = auto && lists?.[auto.kind];
   const favorites = view === FAVORITES;
   const me = artist === undefined ? "" : plain(artist);
+  const records = useValue(albums);
+  const record = album === undefined ? undefined : records?.find((a) => a.id === album);
+  const page = artist !== undefined || album !== undefined; // aberta por cima de outra tela
   const ids = useMemo(() => {
     if (artist !== undefined) return everySong(lib).filter((t) => artistsOf(t.artist).some((a) => a.key === me)).map((t) => t.id);
+    if (album !== undefined) return record?.songs.map((x) => x.id) ?? [];
     return isLibrary ? lib.order : made?.ids ?? playlist?.tracks ?? [];
-  }, [me, isLibrary, lib.order, made?.ids, playlist?.tracks, artist !== undefined && lib]);
+  }, [me, isLibrary, lib.order, made?.ids, playlist?.tracks, artist !== undefined && lib, record]);
   const all = useMemo(() => {
     const seen = new Map<string, number>();
     const out: Line[] = [];
+    const track = new Map(record?.songs.some((x) => x.n) ? record.songs.map((x) => [x.id, x.n ?? "–"] as const) : []);
     for (const id of ids) {
       const t = lib.tracks.get(id);
       if (!t) continue;
       const n = seen.get(id) ?? 0;
       seen.set(id, n + 1);
-      out.push({ t, key: n ? `${id}#${n}` : id, n: out.length + 1 });
+      out.push({ t, key: n ? `${id}#${n}` : id, n: track.get(id) ?? out.length + 1 });
     }
     return out;
-  }, [ids, lib.tracks]);
+  }, [ids, lib.tracks, record]);
   const favs = useMemo(() => new Set(lib.playlists.find((p) => p.favorites)?.tracks), [lib.playlists]);
 
   /** a lista inteira, na ordem da tela */
@@ -206,7 +212,7 @@ export function TrackList({ view, artist, onView, covered }: { view: string; art
   const idsOf = (lines: Line[]) => lines.map((l) => l.t.id);
   const only = (l: Line) => setSel({ keys: new Set([l.key]), last: l.key });
 
-  const why = auto ? "Esta lista se atualiza sozinha. Para escolher a ordem, salve como playlist." : artist !== undefined ? "Para escolher a ordem, use uma playlist." : isLibrary ? "“Todas as músicas” começa pelas mais novas. Para escolher a ordem, use uma playlist."
+  const why = auto ? "Esta lista se atualiza sozinha. Para escolher a ordem, salve como playlist." : page ? "Para escolher a ordem, use uma playlist." : isLibrary ? "“Todas as músicas” começa pelas mais novas. Para escolher a ordem, use uma playlist."
     : "Limpe a busca e a ordenação para mudar a ordem.";
   const move = (lines: Line[], before: Line | undefined) => {
     if (!canMove) return notify(why);
@@ -366,6 +372,7 @@ export function TrackList({ view, artist, onView, covered }: { view: string; art
       { label: "Mover para o topo", icon: ArrowUpToLine, run: () => move(lines, rows.find((l) => !lines.includes(l))) },
       { label: "Mover para o fim", icon: ArrowDownToLine, run: () => move(lines, undefined) },
       { label: "Mover para posição…", icon: Hash, run: () => askPosition(lines) }] : [];
+    if (record) extra.push({ label: "Tirar do álbum", icon: ListMinus, run: () => void removeFromAlbum(lines.map((l) => l.t)) });
     const items = songMenu(lines.map((l) => l.t), () => play(line), view, extra);
     menu.set({ x: e.clientX, y: e.clientY, items });
   }
@@ -434,7 +441,14 @@ export function TrackList({ view, artist, onView, covered }: { view: string; art
     if (!s.shuffle) send({ cmd: "shuffle" });
     play(ok[Math.floor(Math.random() * ok.length)], rows);
   };
-  const title = artist !== undefined ? artist : isLibrary ? "Todas as músicas" : favorites ? "Favoritas" : auto?.name ?? playlist?.name ?? "";
+  const mine = useMemo(() => {
+    if (artist === undefined || !records) return [];
+    const own = (a: { artist: string }) => artistsOf(a.artist).some((x) => x.key === me);
+    const here = new Set(all.map((l) => l.t.id));
+    const has = records.filter((a) => own(a) || a.songs.some((x) => here.has(x.id)));
+    return [...has.filter(own), ...has.filter((a) => !own(a))].map((a) => ({ a, own: own(a) }));
+  }, [records, all, me]);
+  const title = album !== undefined ? record?.name ?? "" : artist !== undefined ? artist : isLibrary ? "Todas as músicas" : favorites ? "Favoritas" : auto?.name ?? playlist?.name ?? "";
   const playingHere = here && s.playing;
   return (
     <main className="panel main" data-auto={auto?.kind} data-stuck={stuck || undefined} inert={covered}>
@@ -442,17 +456,24 @@ export function TrackList({ view, artist, onView, covered }: { view: string; art
       <div className="scroll" ref={scroller} tabIndex={0} role="grid" aria-label={title} aria-rowcount={rows.length}
         aria-multiselectable onKeyDown={keys} onScroll={(e) => setStuck(e.currentTarget.scrollTop >= offset - 1)}>
         <div ref={head}>
-          {artist !== undefined && <button className="icon back" title="Voltar" onClick={closeArtist}><ArrowLeft size={22} /></button>}
-          <header className="cover" data-artist={artist !== undefined || undefined}>
+          {page && <button className="icon back" title="Voltar" onClick={closeOver}><ArrowLeft size={22} /></button>}
+          <header className="cover" data-artist={page || undefined} data-album={album !== undefined || undefined}>
+            {record && <Art track={albumPic(record, lib.tracks)} big />}
             {artist !== undefined && <Art track={(all.find((l) => l.t.cover) ?? all[0])?.t} big />}
             <div>
-              <span className="kind">{artist !== undefined ? "Artista" : isLibrary ? "Biblioteca" : auto ? "Lista automática" : "Playlist"}</span>
+              <span className="kind">{album !== undefined ? (record?.hand ? "Álbum · definido à mão" : "Álbum") : artist !== undefined ? "Artista" : isLibrary ? "Biblioteca" : auto ? "Lista automática" : "Playlist"}</span>
               <h1 title={title}>{title}</h1>
               {auto && <p className="rule">{auto.rule}</p>}
-              <p>{plural(all.length)}{total > 0 && ` · ${fmt(total)}`}</p>
+              <p>{record && <><strong><ArtistLinks text={record.artist} /></strong>{record.year && ` · ${record.year}`}{" · "}</>}{plural(all.length)}{total > 0 && ` · ${fmt(total)}`}</p>
             </div>
           </header>
           {artist !== undefined && <Partners tracks={all.map((l) => l.t)} me={me} />}
+          {mine.length > 0 && (
+            <section className="artist-albums" aria-label="Álbuns">
+              <h2>Álbuns</h2>
+              <SomeAlbums items={mine.map((m) => m.a)} note={(a) => (mine.find((m) => m.a === a)!.own ? plural(a.songs.length) : `Participa · ${a.artist}`)} />
+            </section>
+          )}
         </div>
         <div className="sticky" data-stuck={stuck || undefined}>
           <div className="bar">
@@ -460,9 +481,10 @@ export function TrackList({ view, artist, onView, covered }: { view: string; art
               onClick={() => (here && s.id ? send({ cmd: "toggle" }) : playAll())}>
               {playingHere ? <Pause size={22} fill="currentColor" /> : <Play size={22} fill="currentColor" className="nudge" />}
             </button>
-            {artist !== undefined ? (
+            {page ? <>
               <button className="icon" title="Tocar em ordem aleatória" disabled={!rows.length} onClick={shuffleAll}><Shuffle size={20} /></button>
-            ) : isLibrary ? (
+              {record && <button className="soft" onClick={() => defining.set({ album: record })}><Pencil size={16} /> Corrigir</button>}
+            </> : isLibrary ? (
               <button className="icon" title="Procurar músicas novas na pasta (F5)" onClick={() => void rescan()}><RefreshCw size={18} /></button>
             ) : auto ? all.length > 0 && (
               <button className="soft" onClick={() => askNewList(idsOf(all), onView, savedName(auto.name))}><ListPlus size={17} /> Salvar como playlist</button>
@@ -518,6 +540,7 @@ export function TrackList({ view, artist, onView, covered }: { view: string; art
           <div className="empty">
             {query ? <p>Nada encontrado para “{query}”.</p>
               : auto ? <p>{emptyText(auto.kind)}</p>
+              : album !== undefined ? <p>Este álbum não tem mais músicas.</p>
               : artist !== undefined ? <p>Nenhuma música deste artista.</p>
               : !isLibrary ? (
                 <>

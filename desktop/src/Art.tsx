@@ -14,14 +14,17 @@ function hash(id: string) {
 }
 export const tone = (id: string) => TONES[hash(id) % TONES.length];
 
+/** O que tem capa: uma música ou um álbum. */
+export type Pic = Pick<Track, "id" | "cover" | "art">;
+
 const asked = new Set<string>();
 
 /**
  * Endereço da miniatura. Na primeira vez, espera um instante: ao rolar rápido, as linhas que só
  * passam pela tela não chegam a pedir a capa (senão seriam milhares de imagens para gerar).
  */
-function useCover(track: Track | undefined, size: number) {
-  const src = track?.cover ? `http://capa.localhost/${size}/${track.id}` : "";
+function useCover(track: Pic | undefined, size: number) {
+  const src = track?.cover ? `http://capa.localhost/${size}/${track.art ? `@${track.art}` : track.id}` : "";
   const [ready, setReady] = useState("");
   const now = !src || asked.has(src) || ready === src;
   useEffect(() => {
@@ -33,7 +36,7 @@ function useCover(track: Track | undefined, size: number) {
 }
 
 /** Capa da música. Sem capa, desenha o equalizador do ícone com barras próprias de cada música. */
-export const Art = memo(function Art({ track, big }: { track?: Track; big?: boolean }) {
+export const Art = memo(function Art({ track, big }: { track?: Pic; big?: boolean }) {
   const src = useCover(track, big ? 480 : 96);
   if (track?.cover) {
     if (!src) return <span className="art" />;

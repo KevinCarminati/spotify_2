@@ -1,4 +1,6 @@
 //! Núcleo do app do PC: liga a interface (Tauri) à biblioteca, às capas e ao motor de áudio.
+mod albums;
+mod artwork;
 mod covers;
 mod db;
 mod editor;
@@ -130,8 +132,68 @@ fn cover_color(core: tauri::State<Core>, id: String) -> Option<[u8; 3]> {
 }
 
 fn thumb_of(core: &Core, id: &str, size: u32) -> Option<PathBuf> {
-    let path = core.lib.read().unwrap().tracks.get(id)?.path.clone();
-    covers::thumb(&core.dir.join("miniaturas"), id, &path, size)
+    let dir = core.dir.join("miniaturas");
+    let album = |art: &str| covers::art_thumb(&dir, art, &artwork::path(&core.dir.join("capas"), art)?, size);
+    if let Some(art) = id.strip_prefix('@') {
+        return album(art);
+    }
+    let (path, art) = core.lib.read().unwrap().tracks.get(id).map(|t| (t.path.clone(), t.art.clone()))?;
+    covers::thumb(&dir, id, &path, size).or_else(|| album(&art?))
+}
+
+// ---------------------------------------------------------------- álbuns
+#[tauri::command(async)]
+fn albums(core: tauri::State<Core>) -> Res<Vec<albums::Album>> {
+    with_db(&core, |db| albums::all(db, &core.lib.read().unwrap()))
+}
+
+#[tauri::command(async)]
+fn album_set(app: AppHandle, core: tauri::State<Core>, edit: albums::Edit) -> Res<String> {
+    if let albums::Art::Use(art) = &edit.art {
+        artwork::path(&core.dir.join("capas"), art).ok_or("a capa escolhida não está mais guardada; escolha de novo")?;
+    }
+    let id = with_db(&core, |db| db.album_set(&edit))?;
+    clean_art(&core);
+    reload(&app)?;
+    Ok(id)
+}
+
+#[tauri::command(async)]
+fn album_remove(app: AppHandle, core: tauri::State<Core>, tracks: Vec<String>) -> Res<()> {
+    with_db(&core, |db| db.album_remove(&tracks))?;
+    clean_art(&core);
+    reload(&app)
+}
+
+/// Escolher uma imagem do PC para a capa. A original só é lida. None = desistiu.
+#[tauri::command(async)]
+fn album_art_pick(app: AppHandle, core: tauri::State<Core>, window: WebviewWindow) -> Res<Option<artwork::Accepted>> {
+    let dialog = app.dialog().file().set_parent(&window).set_title("Escolher a capa do álbum");
+    let Some(file) = dialog.add_filter("Imagens", &["jpg", "jpeg", "png"]).blocking_pick_file() else { return Ok(None) };
+    let file = file.into_path().map_err(|e| e.to_string())?;
+    artwork::accept(&core.dir.join("capas"), &artwork::read(&file)?).map(Some)
+}
+
+/// Só nos testes automáticos: a janela de escolher arquivo não dá para simular.
+#[cfg(feature = "inspecao")]
+#[tauri::command(async)]
+fn album_art_test(core: tauri::State<Core>, path: PathBuf) -> Res<artwork::Accepted> {
+    artwork::accept(&core.dir.join("capas"), &artwork::read(&path)?)
+}
+#[cfg(not(feature = "inspecao"))]
+#[tauri::command]
+fn album_art_test() {}
+
+/// Desistiu da capa escolhida: ela não fica guardada.
+#[tauri::command(async)]
+fn album_art_drop(core: tauri::State<Core>) {
+    clean_art(&core);
+}
+
+fn clean_art(core: &Core) {
+    if let Ok(used) = with_db(core, |db| db.arts()) {
+        artwork::clean(&core.dir.join("capas"), &core.dir.join("miniaturas"), &used);
+    }
 }
 
 /// Histórico de um mês e do anterior, para "Seu som".
@@ -162,6 +224,7 @@ fn scan_info(app: &AppHandle) {
         let info = covers::info(&path);
         if let Some(t) = core.lib.write().unwrap().tracks.get_mut(&id).filter(|t| t.path == path) {
             (t.duration, t.cover, t.scanned) = (info.duration, info.cover, true);
+            t.tags = info.tags;
         }
         out.push((id, info.duration, info.cover));
         // poucos avisos: cada um redesenha a lista
@@ -175,6 +238,7 @@ fn scan_info(app: &AppHandle) {
             sent = Instant::now();
         }
     }
+    let _ = app.emit("albums", ()); // os arquivos novos podem dizer o álbum
     core.measure();
 }
 
@@ -549,7 +613,10 @@ fn set_distinct(core: tauri::State<Core>, ids: Vec<String>, on: bool) -> Res<()>
 /// Fica só com `keep`: as outras vão para a Lixeira, e ela toma o lugar delas.
 #[tauri::command(async)]
 fn keep_only(app: AppHandle, core: tauri::State<Core>, keep: String, gone: Vec<String>) -> Res<()> {
-    with_db(&core, |db| db.replace(&keep, &gone, organize::discard))?;
+    with_db(&core, |db| {
+        db.replace(&keep, &gone, organize::discard)?;
+        db.album_follow(&keep, &gone)
+    })?;
     core.send(Cmd::Replace { gone, keep });
     reload(&app)
 }
@@ -1225,7 +1292,7 @@ fn open_database(dir: &std::path::Path) -> (Option<Db>, Option<String>) {
         Ok(mut db) => {
             let why = db.backup(&dir.join("backup")).err();
             if why.is_none() {
-                if let Err(e) = db.open_history().and_then(|_| db.open_loudness()) {
+                if let Err(e) = db.open_history().and_then(|_| db.open_loudness()).and_then(|_| db.open_albums()) {
                     eprintln!("{e}");
                 }
             }
@@ -1400,6 +1467,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             load, player, heard, heard_stats, cover_color, read_only, edit, undo, rescan, add_files, prefs, set_prefs, level_progress,
+            albums, album_set, album_remove, album_art_pick, album_art_test, album_art_drop,
             lyrics_of, lyrics_search, lyrics_use, lyrics_write, lyrics_pick, fullscreen,
             editor_open, editor_text, editor_paste, editor_save, editor_export, editor_dirty, quit,
             settings, folder_add, folder_remove, folder_sub, open_backups,

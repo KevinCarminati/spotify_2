@@ -18,7 +18,7 @@ function Moved({ to }: { to: Move }) {
 /** Cor da capa da música, ou o tom dela. */
 function useColor(song: Song | undefined) {
   const id = song?.track?.id ?? song?.key ?? "";
-  const cover = song?.track?.cover;
+  const cover = song?.track && (song.track.art ?? song.track.cover);
   const [color, setColor] = useState({ id: "", rgb: [0, 0, 0] });
   useEffect(() => {
     if (!cover) return;

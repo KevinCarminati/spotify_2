@@ -97,12 +97,15 @@ impl Library {
         let folder = folders.list.first().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
         let mut lib = Library { folder, ..Default::default() };
         let mut added = HashMap::new();
+        let mut art = db.album_art().unwrap_or_default();
         let mut loudness = db.loudness().unwrap_or_default(); // sem a tabela: nada medido
         for (id, path, when) in db.tracks()? {
             let mut t = Track::new(id.clone(), path);
             t.loudness = loudness.remove(&id);
+            t.art = art.remove(&id);
             if let Some(o) = old.and_then(|l| l.tracks.get(&id)).filter(|o| o.path == t.path && o.scanned) {
                 (t.duration, t.cover, t.scanned) = (o.duration, o.cover, !t.missing);
+                t.tags.clone_from(&o.tags);
             }
             added.insert(id.clone(), when);
             lib.tracks.insert(id, t);

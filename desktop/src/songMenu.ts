@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import { Heart, HeartOff, ListEnd, ListMinus, ListMusic, ListPlus, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import { Disc3, Heart, HeartOff, ListEnd, ListMinus, ListMusic, ListPlus, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import type { Item } from "./Menu";
-import { addTo, ask, askNewList, erase, FAVORITES, favorite, library, naming, notify, plural, removeFrom, send, type Track } from "./store";
+import { addTo, ask, askNewList, defining, erase, FAVORITES, favorite, library, naming, notify, plural, removeFrom, send, type Track } from "./store";
 
 export const editName = ({ id, artist, title }: Track) => naming.set({ id, artist, title });
 
@@ -30,6 +30,7 @@ export function songMenu(tracks: Track[], play: () => void, view?: string, extra
   if (view && view !== FAVORITES && playlists.some((p) => p.id === view))
     items.push({ label: "Tirar desta playlist", icon: ListMinus, run: () => void removeFrom(view, ids) });
   if (ids.length === 1) items.push({ label: "Editar nome…", icon: Pencil, off: tracks[0].missing, run: () => editName(tracks[0]) });
+  items.push({ label: "Definir álbum…", icon: Disc3, run: () => defining.set({ tracks }) });
   items.push(...extra, "---", { label: "Apagar dos dois lados…", icon: Trash2, danger: true, run: () => void askErase(tracks) });
   return items;
 }

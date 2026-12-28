@@ -1,4 +1,4 @@
-import { AudioLines, FilePlus2, Flame, Heart, History, Library, PanelLeft, Pencil, Play, Plus, Search, Settings, Smartphone, Sparkles, Trash2, WandSparkles } from "lucide-react";
+import { AudioLines, Disc3, FilePlus2, Flame, Heart, History, Library, PanelLeft, Pencil, Play, Plus, Search, Settings, Smartphone, Sparkles, Trash2, WandSparkles } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 import { Art } from "./Art";
 import { autos, KINDS } from "./autos";
@@ -8,7 +8,7 @@ import {
   addFiles, askNewList, askRename, deleteList, drag, FAVORITES, library, menu, phoneOrder, plural, send, state, usePhoneOrder, useValue, type Playlist,
 } from "./store";
 
-export type Page = "search" | "sound" | "organize" | "settings";
+export type Page = "search" | "albums" | "sound" | "organize" | "settings";
 type Props = { view: string; onView: (id: string) => void; small: boolean; onSmall: () => void; page: Page | null; onPage: (p: Page) => void };
 
 /** O que dá para fazer com uma playlist (botão direito e o "⋯" do cabeçalho). */
@@ -57,6 +57,9 @@ export function Sidebar({ view, onView, small, onSmall, page, onPage }: Props) {
       </header>
       <button className="gear find" aria-current={page === "search" ? "page" : undefined} title={small ? "Buscar (Ctrl+K)" : "Ctrl+K"} onClick={() => onPage("search")}>
         <Search size={20} /><span>Buscar</span>
+      </button>
+      <button className="gear find" aria-current={page === "albums" ? "page" : undefined} title={small ? "Álbuns" : undefined} onClick={() => onPage("albums")}>
+        <Disc3 size={20} /><span>Álbuns</span>
       </button>
       <button className="gear find" aria-current={page === "sound" ? "page" : undefined} title={small ? "Seu som" : undefined} onClick={() => onPage("sound")}>
         <AudioLines size={20} /><span>Seu som</span>
