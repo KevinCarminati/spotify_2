@@ -32,6 +32,14 @@ android {
         versionName = flutter.versionName
     }
 
+    // Só celulares de 64 bits (todos os dos últimos anos). O APK é gerado com --target-platform
+    // android-arm64; sem isto, a biblioteca que lê o QR code ainda levaria as outras versões.
+    packaging {
+        jniLibs {
+            excludes += listOf("lib/x86_64/**", "lib/armeabi-v7a/**", "lib/x86/**")
+        }
+    }
+
     signingConfigs {
         create("spotify2") {
             if (keyProps.containsKey("storeFile")) {
