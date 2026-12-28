@@ -6,8 +6,10 @@ import 'package:flutter/material.dart';
 import '../app.dart';
 import '../core/history.dart';
 import '../core/month.dart';
+import '../core/year.dart';
 import 'edit_lists.dart';
 import 'nav.dart';
+import 'retro.dart';
 import 'widgets.dart';
 
 void openSound(BuildContext context) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SoundScreen()));
@@ -68,6 +70,10 @@ class _SoundScreenState extends State<SoundScreen> {
 
   bool get _hasBefore => _plays?.any((p) => p.at * 1000 < _month.millisecondsSinceEpoch) ?? false;
   bool get _isNow => _month.year == DateTime.now().year && _month.month == DateTime.now().month;
+  /// Em janeiro, a do ano que acabou; nos meses de um ano que já passou, a dele.
+  int? get _year => _isNow ? freshYear() : _month.year < DateTime.now().year ? _month.year : null;
+  Widget _retro() => _year == null || _plays == null ? const SizedBox.shrink() : YearCard(year: _year!, plays: _plays!);
+
   String get _lastMonth => monthNames[(_month.month + 10) % 12];
 
   @override
@@ -82,6 +88,7 @@ class _SoundScreenState extends State<SoundScreen> {
           IconButton(tooltip: 'Próximo mês', icon: const Icon(Icons.chevron_right), onPressed: _isNow ? null : () => _go(1)),
         ]),
         const SizedBox(height: 8),
+        if (s != null && (_isNow || s.songs.isEmpty)) _retro(),
         if (s != null && s.songs.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 24),
@@ -132,6 +139,7 @@ class _SoundScreenState extends State<SoundScreen> {
               alignment: Alignment.centerLeft,
               child: Pill('Criar playlist com as mais tocadas', onTap: () => _playlist(s)),
             ),
+          if (!_isNow) Padding(padding: const EdgeInsets.only(top: 22), child: _retro()),
         ],
       ]),
     );

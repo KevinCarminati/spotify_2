@@ -12,6 +12,17 @@ import 'log.dart';
 import 'models.dart';
 import 'repo.dart';
 
+/// O que tocava antes da retrospectiva.
+class _Away {
+  final List<Track> items;
+  final List<int> order;
+  final int pos, repeat, next;
+  final bool shuffle, playing;
+  final String? source;
+  final Duration at;
+  const _Away(this.items, this.order, this.pos, this.shuffle, this.repeat, this.source, this.next, this.at, this.playing);
+}
+
 /// Player com fila, aleatório e repetir. Funciona com o app em segundo plano: os controles
 /// aparecem na notificação, na tela de bloqueio e respondem aos botões do fone.
 class PlayerHandler extends BaseAudioHandler with SeekHandler {
@@ -34,6 +45,8 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
 
   /// Mensagens de erro para mostrar na tela.
   final StreamController<String> errors = StreamController.broadcast();
+
+  _Away? _away; // o que tocava antes da retrospectiva
 
   bool _loaded = false; // a música atual já foi carregada no player
   bool _stopped = false; // encerrado (notificação removida): o sistema vê "parado"
@@ -91,12 +104,14 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
 
   /// Soma o tempo tocado até agora e guarda, para o caso de o Android encerrar o app.
   void _count() {
+    if (_away != null) return; // a da retrospectiva não entra no histórico
     meter.tick(currentTrack, player.playing && _loaded && player.processingState != ProcessingState.completed);
     repo.history.keep(meter.now);
   }
 
   /// A música acabou, foi trocada ou recomeçou.
   void _heard() {
+    if (_away != null) return;
     final p = meter.done();
     if (p != null) unawaited(repo.history.add(p));
   }
@@ -110,6 +125,61 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     final lufs = repo.leveling ? currentTrack?.lufs : null;
     final level = lufs == null ? 1.0 : pow(10, min(0, _target - lufs) / 20).toDouble();
     return player.setVolume(level * equalizer.value.room);
+  }
+
+  // ------------------------------------------------ retrospectiva
+  /// Toca [t] em volta, sem entrar no histórico, e guarda onde se estava.
+  Future<void> playGuest(Track t) async {
+    if (_away != null || !repo.playable(t)) return;
+    _count();
+    saveSession();
+    meter.tick(currentTrack, false);
+    _away = _Away(items, order, pos, shuffle, repeat, source, _next, position, player.playing);
+    items = [t];
+    order = [0];
+    pos = 0;
+    shuffle = false;
+    repeat = 2;
+    source = 'Retrospectiva';
+    _next = 0;
+    changes.value++;
+    await _load(true, null);
+  }
+
+  /// Volta para a música e o ponto de antes. [resume]: continua tocando, se tocava.
+  Future<void> endGuest({bool resume = true}) async {
+    final a = _away;
+    if (a == null) return;
+    _loadGen++;
+    items = a.items;
+    order = a.order;
+    pos = a.pos;
+    shuffle = a.shuffle;
+    repeat = a.repeat;
+    source = a.source;
+    _next = a.next;
+    changes.value++;
+    final t = currentTrack;
+    if (t != null && a.playing && resume) {
+      await _load(true, a.at); // ainda com [_away]: a música de antes continua sendo a mesma vez
+      _away = null;
+      _count();
+    } else {
+      _loaded = false;
+      _ahead = null;
+      _pendingPos = a.at;
+      current.value = t;
+      if (t != null) mediaItem.add(_item(t, null));
+      if (t != null) _loadCover(t);
+      await player.stop();
+      _away = null;
+      _broadcast();
+    }
+    saveSession();
+    refresh();
+    // músicas apagadas enquanto isso
+    final gone = {for (final x in items) if (!repo.tracks.containsKey(x.id)) x.id};
+    if (gone.isNotEmpty) await forget(gone);
   }
 
   // ------------------------------------------------ equalizador
@@ -195,7 +265,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     Log.write('emendou em ${t.id}');
     current.value = t;
     mediaItem.add(_item(t, null));
-    repo.cache.touch(t.id);
+    if (_away == null) repo.cache.touch(t.id);
     _loadCover(t);
     changes.value++;
     _count();
@@ -266,6 +336,11 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   Future<void> playList(List<Track> list, int start,
       {String? source, Duration? at, bool autoplay = true}) async {
     if (list.isEmpty) return;
+    if (_away case final a?) {
+      shuffle = a.shuffle;
+      repeat = a.repeat; // escolheu outra coisa: não há para onde voltar
+      _away = null;
+    }
     items = List.of(list);
     _next = 0;
     this.source = source;
@@ -439,7 +514,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     _heard();
     current.value = t;
     mediaItem.add(_item(t, null));
-    repo.cache.touch(t.id);
+    if (_away == null) repo.cache.touch(t.id);
     _loadCover(t);
     await _work; // uma próxima que ainda entrava na lista cairia na lista nova
     if (gen != _loadGen) return;
@@ -468,7 +543,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     if (play) unawaited(player.play());
     _count(); // já tocava: a troca de música não avisa
     saveSession();
-    unawaited(repo.autoFindLyrics(t)); // só faz algo com a opção ligada e sem letra
+    if (_away == null) unawaited(repo.autoFindLyrics(t)); // só faz algo com a opção ligada e sem letra
   }
 
   void _loadCover(Track t) {
@@ -654,6 +729,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
 
   @override
   Future<void> onTaskRemoved() async {
+    await endGuest(resume: false); // fechou o app no meio da retrospectiva
     // app fechado pela lista de recentes: continua se estiver tocando, senão encerra
     if (!player.playing) await stop();
   }
@@ -661,7 +737,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   // -------------------------------------------------------------- sessão
   void saveSession() {
     final t = currentTrack;
-    if (t == null) return;
+    if (t == null || _away != null) return; // na retrospectiva, vale o que foi guardado antes dela
     repo.saveSession(Session(
       queue: [for (final i in items) i.id],
       current: t.id,

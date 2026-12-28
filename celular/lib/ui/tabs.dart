@@ -4,10 +4,12 @@ import '../app.dart';
 import '../core/autos.dart';
 import '../core/models.dart';
 import '../core/text.dart';
+import '../core/year.dart';
 import 'add_music.dart';
 import 'albums.dart';
 import 'nav.dart';
 import 'settings.dart';
+import 'retro.dart';
 import 'sound.dart';
 import 'sync_sheet.dart';
 import 'widgets.dart';
@@ -153,6 +155,11 @@ class HomeTab extends StatelessWidget {
                         style: const TextStyle(color: C.sub)),
                   ),
                 if (repo.hasData) ...[
+                  if (freshYear() case final y?)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: ValueListenableBuilder(valueListenable: repo.history.seen, builder: (_, plays, _) => YearCard(year: y, plays: plays)),
+                    ),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: GridView(

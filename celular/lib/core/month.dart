@@ -42,6 +42,33 @@ class ArtistCount {
   SongCount get song => _songs.entries.reduce((a, b) => b.value > a.value ? b : a).key;
 }
 
+/// Junta as músicas que mudaram de ID mas têm o mesmo nome.
+String playKey(String artist, String title) => fold('$artist|$title');
+
+/// As músicas e os artistas mais ouvidos.
+(List<SongCount>, List<ArtistCount>) rankPlays(List<Play> plays, Map<String, Track> tracks, Map<String, Track> names) {
+  final songs = <String, SongCount>{}, artists = <String, ArtistCount>{};
+  for (final p in plays) {
+    // o nome certo é o de agora; o guardado só serve para as que não existem mais
+    final t = tracks[p.track] ?? names[playKey(p.artist, p.title)];
+    final key = t?.id ?? playKey(p.artist, p.title), artist = t?.artist ?? p.artist;
+    final s = songs.putIfAbsent(key, () => SongCount(key, t, t?.label ?? p.title, artist))
+      ..count += 1
+      ..secs += p.secs;
+    for (final name in artistsOf(artist)) {
+      // numa parceria, conta inteiro para cada um
+      artists.putIfAbsent(fold(name), () => ArtistCount(fold(name), name))
+        ..secs += p.secs
+        .._songs.update(s, (n) => n + 1, ifAbsent: () => 1);
+    }
+  }
+  int then(int a, int b) => a != 0 ? a : b;
+  return (
+    songs.values.toList()..sort((a, b) => then(then(b.count - a.count, b.secs.compareTo(a.secs)), a.key.compareTo(b.key))),
+    artists.values.toList()..sort((a, b) => then(b.secs.compareTo(a.secs), a.key.compareTo(b.key))),
+  );
+}
+
 /// Um mês do que foi ouvido, nos dois aparelhos.
 class MonthSound {
   final DateTime month;
@@ -58,20 +85,19 @@ class MonthSound {
   SongCount? met;
 
   static double _start(DateTime d) => d.millisecondsSinceEpoch / 1000;
-  static String _name(String artist, String title) => fold('$artist|$title');
 
   MonthSound(DateTime m, List<Play> all, Map<String, Track> tracks) : month = DateTime(m.year, m.month) {
     final from = _start(month), to = _start(DateTime(m.year, m.month + 1)), before = _start(DateTime(m.year, m.month - 1));
-    final names = {for (final t in tracks.values) _name(t.artist, t.title): t};
+    final names = {for (final t in tracks.values) playKey(t.artist, t.title): t};
     final now = [for (final p in all) if (p.at >= from && p.at < to) p];
     final old = [for (final p in all) if (p.at >= before && p.at < from) p];
     double sum(List<Play> l) => l.fold(0, (n, p) => n + p.secs);
     total = sum(now);
     previous = old.isEmpty ? null : sum(old);
-    final top = _rank(now, tracks, names);
+    final top = rankPlays(now, tracks, names);
     songs = top.$1;
     artists = top.$2;
-    final (s, a) = _rank(old, tracks, names);
+    final (s, a) = rankPlays(old, tracks, names);
     _oldSongs = [for (final x in s) x.key];
     _oldArtists = [for (final x in a) x.key];
     days = List.filled(DateTime(m.year, m.month + 1, 0).day, 0);
@@ -91,29 +117,6 @@ class MonthSound {
       final known = {for (final p in all) if (p.at < from) p.track};
       met = songs.where((x) => x.track != null && !known.contains(x.track!.id)).firstOrNull;
     }
-  }
-
-  static (List<SongCount>, List<ArtistCount>) _rank(List<Play> plays, Map<String, Track> tracks, Map<String, Track> names) {
-    final songs = <String, SongCount>{}, artists = <String, ArtistCount>{};
-    for (final p in plays) {
-      // o nome certo é o de agora; o guardado só serve para as que não existem mais
-      final t = tracks[p.track] ?? names[_name(p.artist, p.title)];
-      final key = t?.id ?? _name(p.artist, p.title), artist = t?.artist ?? p.artist;
-      final s = songs.putIfAbsent(key, () => SongCount(key, t, t?.label ?? p.title, artist))
-        ..count += 1
-        ..secs += p.secs;
-      for (final name in artistsOf(artist)) {
-        // numa parceria, conta inteiro para cada um
-        artists.putIfAbsent(fold(name), () => ArtistCount(fold(name), name))
-          ..secs += p.secs
-          .._songs.update(s, (n) => n + 1, ifAbsent: () => 1);
-      }
-    }
-    int then(int a, int b) => a != 0 ? a : b;
-    return (
-      songs.values.toList()..sort((a, b) => then(then(b.count - a.count, b.secs.compareTo(a.secs)), a.key.compareTo(b.key))),
-      artists.values.toList()..sort((a, b) => then(b.secs.compareTo(a.secs), a.key.compareTo(b.key))),
-    );
   }
 
   static int _top(List<double> l) => l.indexOf(l.reduce(max));
