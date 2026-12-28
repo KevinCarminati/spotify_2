@@ -12,6 +12,7 @@ mod library;
 mod history;
 mod link;
 mod loudness;
+mod mini;
 mod lrclib;
 mod lyrics;
 mod mp4;
@@ -1502,7 +1503,7 @@ fn create_window(app: &tauri::App, data: PathBuf) -> tauri::Result<WebviewWindow
         let made = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
             .title(APP_NAME)
             .inner_size(1240.0, 780.0)
-            .min_inner_size(860.0, 560.0)
+            .min_inner_size(mini::MIN.width, mini::MIN.height)
             .center()
             .theme(Some(tauri::Theme::Dark))
             .background_color(tauri::window::Color(10, 10, 10, 255))
@@ -1572,6 +1573,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         taskbar: Mutex::new(None),
     });
 
+    app.manage(mini::Mini::new(dir.join("mini.json")));
     let window = create_window(app, dir.join("webview"))?;
     #[cfg(feature = "inspecao")]
     inspecao::start(window.clone());
@@ -1659,7 +1661,7 @@ pub fn run() {
             load, player, heard, heard_stats, cover_color, read_only, edit, undo, rescan, add_files, prefs, set_prefs, level_progress,
             albums, album_set, album_remove, album_art_pick, album_art_test, album_art_drop,
             album_search, album_search_start, album_search_stop, album_search_save, album_search_drop, album_forget,
-            lyrics_of, lyrics_search, lyrics_use, lyrics_write, lyrics_pick, fullscreen,
+            lyrics_of, lyrics_search, lyrics_use, lyrics_write, lyrics_pick, fullscreen, mini::mini, mini::mini_pin, mini::mini_drag,
             editor_open, editor_text, editor_paste, editor_save, editor_export, editor_dirty, quit,
             settings, folder_add, folder_remove, folder_sub, open_backups,
             link_info, link_pair, link_pair_stop, link_forget, link_start, link_cancel, link_folder,
@@ -1678,6 +1680,7 @@ pub fn run() {
                 let _ = window.unminimize(); // a pergunta precisa aparecer
                 let _ = window.emit("closing", ());
             }
+            WindowEvent::CloseRequested { .. } => window.state::<mini::Mini>().keep(window.outer_position(), window.is_minimized()),
             WindowEvent::Destroyed => {
                 let (tx, rx) = channel();
                 window.state::<Core>().send(Cmd::Quit(tx));

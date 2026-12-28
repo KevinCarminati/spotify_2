@@ -4,6 +4,7 @@ import { Albums, EditAlbum, FindAlbums, Loose, useAlbums } from "./Albums";
 import { tone } from "./Art";
 import { autoOf, useAutos } from "./autos";
 import { Home, usePlaces } from "./Home";
+import { MiniPlayer } from "./Mini";
 import { NowPlaying } from "./NowPlaying";
 import { PlayerBar } from "./PlayerBar";
 import { Search } from "./Search";
@@ -18,7 +19,7 @@ import { LyricsSearch } from "./LyricsSearch";
 import { Organize } from "./Organize";
 import { Pair, SyncDialog, watchPhone } from "./Phone";
 import {
-  ask, defining, drag, editing, FAVORITES, lastPlace, library, lyricsAt, lyricsSearch, menu, naming, over, overKey, pairing, rescan, searching, send, showLyrics, state, syncing, toast, undo, usePart, useValue,
+  ask, defining, drag, editing, FAVORITES, lastPlace, library, lyricsAt, lyricsSearch, menu, mini, naming, over, overKey, pairing, rescan, searching, send, showLyrics, showMini, state, syncing, toast, undo, usePart, useValue,
 } from "./store";
 import { Sound } from "./Sound";
 import { TrackList } from "./TrackList";
@@ -59,6 +60,8 @@ function useShortcuts() {
         if (!e.repeat) send({ cmd: "toggle" });
       } else if (e.ctrlKey && e.key === "ArrowRight") send({ cmd: "next" });
       else if (e.ctrlKey && e.key === "ArrowLeft") send({ cmd: "prev" });
+      else if (e.ctrlKey && e.key.toLowerCase() === "m") !e.repeat && state.get().id && void showMini(!mini.get());
+      else if (mini.get()) return void ((e.key === "F5" || e.ctrlKey) && e.preventDefault()); // o resto é do app
       else if (e.ctrlKey && e.key.toLowerCase() === "l") showLyrics(lyricsAt.get() ? null : lastPlace());
       else if (e.key === "Escape" && lyricsAt.get() === "full") showLyrics(lastPlace());
       else if (e.ctrlKey && e.key.toLowerCase() === "z") void undo();
@@ -98,6 +101,7 @@ export function App() {
   const renaming = useValue(naming);
   const connecting = useValue(pairing);
   const sync = useValue(syncing);
+  const away = useValue(mini);
   useEffect(watchPhone, []);
   const [page, setPage] = useState<Page | null>("home");
   const above = useValue(over);
@@ -124,7 +128,7 @@ export function App() {
     const find = (e: KeyboardEvent) => {
       if (!e.ctrlKey || e.key.toLowerCase() !== "k") return;
       e.preventDefault();
-      if (!editing.get() && !document.querySelector("dialog[open]")) live.current("search");
+      if (!mini.get() && !editing.get() && !document.querySelector("dialog[open]")) live.current("search");
     };
     addEventListener("keydown", find);
     return () => removeEventListener("keydown", find);
@@ -135,8 +139,10 @@ export function App() {
   useAlbums();
   usePlaces();
   useShortcuts();
-  return (
-    <div className="app" data-editing={edited ? "" : undefined} data-small={small || undefined} data-panel={panel || lyrics === "side" || undefined} data-lyrics={lyrics ?? undefined}
+  // com o mini player aberto, o app fica parado por trás, do mesmo tamanho: na volta, nada saiu do lugar
+  return <>
+    {away && <MiniPlayer pin={away.pin} />}
+    <div className="app" inert={!!away} data-away={away ? "" : undefined} style={away ? { width: away.width, height: away.height } : undefined} data-editing={edited ? "" : undefined} data-small={small || undefined} data-panel={panel || lyrics === "side" || undefined} data-lyrics={lyrics ?? undefined}
       data-dragging={dragging ? "" : undefined}>
       <Sidebar view={above.length ? "" : view} onView={go} small={small} onSmall={() => setSmall(!small)}
         page={above.length && page !== "albums" ? null : page} onPage={open} />
@@ -167,5 +173,5 @@ export function App() {
       {sync && <SyncDialog step={sync} />}
       {question && <Prompt ask={question} onClose={() => ask.set(null)} />}
     </div>
-  );
+  </>;
 }

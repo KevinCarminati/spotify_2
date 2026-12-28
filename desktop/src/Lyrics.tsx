@@ -101,11 +101,9 @@ export function confirmReplace(view: { has: boolean; edited: boolean }, save: ()
   });
 }
 
-export function LyricsPanel({ place }: { place: Place }) {
-  const id = usePart(state, (s) => s.id);
-  const track = useValue(library).tracks.get(id ?? "");
+/** A letra da música. Nunca devolve a da anterior: enquanto a nova não chega, null. */
+export function useLyrics(id: string | null) {
   const version = useValue(lyricsVersion);
-  const pref = useValue(prefs);
   const [got, setGot] = useState<{ id: string; view?: View; error?: string } | null>(null);
 
   useEffect(() => {
@@ -116,8 +114,14 @@ export function LyricsPanel({ place }: { place: Place }) {
       (e) => live && setGot({ id, error: capital(e) }));
     return () => void (live = false);
   }, [id, version]);
+  return got && got.id === id ? got : null;
+}
 
-  const ready = got && got.id === id ? got : null; // nunca mostra a letra da música anterior
+export function LyricsPanel({ place }: { place: Place }) {
+  const id = usePart(state, (s) => s.id);
+  const track = useValue(library).tracks.get(id ?? "");
+  const pref = useValue(prefs);
+  const ready = useLyrics(id);
   const view = ready?.view;
   const lines = view?.lines ?? NONE;
   const now = useCurrentLine(lines, view?.offset ?? 0, !!view?.synced);

@@ -15,6 +15,19 @@ type Props = {
   onChange: (v: number) => void;
 };
 
+/** Para onde a rodinha leva um valor. null: ainda não girou o bastante. */
+export function turn(e: WheelEvent, turned: { current: number }, value: number, step: number) {
+  // um clique da rodinha vale 100; no touchpad, vêm muitos valores pequenos
+  if (turned.current * e.deltaY < 0) turned.current = 0;
+  turned.current += e.deltaMode ? Math.sign(e.deltaY) * 100 : e.deltaY;
+  const clicks = Math.trunc(turned.current / 100);
+  if (!clicks) return null;
+  turned.current -= clicks * 100;
+  // para no próximo múltiplo: de 24% vai para 25% ou 20%
+  const now = value / step;
+  return (clicks < 0 ? Math.floor(now + 0.01) - clicks : Math.ceil(now - 0.01) - clicks) * step;
+}
+
 /** Barra de progresso e de volume. O movimento mexe direto no estilo, sem redesenhar o React. */
 export function Slider({ label, text, value, live, step, disabled, percent, onDrag, onChange }: Props) {
   const ref = useRef<HTMLDivElement>(null);
@@ -56,15 +69,8 @@ export function Slider({ label, text, value, live, step, disabled, percent, onDr
   };
   const wheel = (e: WheelEvent) => {
     if (!percent || disabled || dragging || e.ctrlKey || !e.deltaY) return;
-    // um clique da rodinha vale 100; no touchpad, vêm muitos valores pequenos
-    if (turned.current * e.deltaY < 0) turned.current = 0;
-    turned.current += e.deltaMode ? Math.sign(e.deltaY) * 100 : e.deltaY;
-    const clicks = Math.trunc(turned.current / 100);
-    if (!clicks) return;
-    turned.current -= clicks * 100;
-    // para no próximo múltiplo: de 24% vai para 25% ou 20%
-    const now = (asked.current ?? read()) / step;
-    set((clicks < 0 ? Math.floor(now + 0.01) - clicks : Math.ceil(now - 0.01) - clicks) * step);
+    const to = turn(e, turned, asked.current ?? read(), step);
+    if (to !== null) set(to);
   };
 
   const at = (e: PointerEvent) => {

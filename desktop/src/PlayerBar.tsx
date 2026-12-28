@@ -1,11 +1,11 @@
 import {
-  Heart, MicVocal, PanelRight, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume1, Volume2, VolumeX,
+  Heart, MicVocal, PanelRight, Pause, PictureInPicture2, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume1, Volume2, VolumeX,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Art } from "./Art";
 import { ArtistLinks } from "./Artists";
 import { Slider } from "./Slider";
-import { everyTick, FAVORITES, favorite, fmt, lastPlace, library, lyricsAt, position, send, showLyrics, state, useValue } from "./store";
+import { everyTick, FAVORITES, favorite, fmt, lastPlace, library, lyricsAt, position, send, showLyrics, showMini, state, useValue } from "./store";
 
 function Clock({ drag }: { drag: number | null }) {
   const ref = useRef<HTMLSpanElement>(null);
@@ -88,6 +88,9 @@ export function PlayerBar({ panel, onPanel }: { panel: boolean; onPanel: () => v
         <Slider label="Volume" text={`${Math.round(vol * 100)}%`} value={vol} step={0.05} percent
           onDrag={(v) => v !== null && send({ cmd: "volume", value: v })}
           onChange={(value) => send({ cmd: "volume", value })} />
+        <button className="icon" title="Mini player (Ctrl+M)" disabled={!track} onClick={() => void showMini(true)}>
+          <PictureInPicture2 size={19} />
+        </button>
         <button className="icon" aria-pressed={panel} title="Tocando agora" onClick={onPanel}>
           <PanelRight size={19} />
         </button>

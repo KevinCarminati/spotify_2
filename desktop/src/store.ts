@@ -173,6 +173,29 @@ export function showLyrics(at: Place | null) {
   if (at === "center" || at === "side") localStorage.setItem("lyrics", (normalPlace = at));
   lyricsAt.set(at);
 }
+/** mini player aberto: o app fica guardado, do tamanho que estava */
+export const mini = value<{ width: number; height: number; pin: boolean } | null>(null);
+let changing = false; // a janela ainda está mudando de tamanho
+export async function showMini(on: boolean) {
+  if (changing || on === !!mini.get() || (on && (editing.get() || document.querySelector("dialog[open]")))) return;
+  changing = true;
+  try {
+    if (on) {
+      if (lyricsAt.get() === "full") showLyrics(lastPlace());
+      menu.set(null);
+      mini.set({ width: innerWidth, height: innerHeight, pin: true });
+      const pin = await invoke<boolean>("mini", { on });
+      mini.set({ ...mini.get()!, pin });
+    } else {
+      await invoke("mini", { on });
+      mini.set(null);
+    }
+  } catch (e) {
+    mini.set(null);
+    notify(capital(e));
+  }
+  changing = false;
+}
 /** O botão da letra abre no último lugar usado; sair da tela cheia volta para ele. */
 export const lastPlace = () => normalPlace;
 
