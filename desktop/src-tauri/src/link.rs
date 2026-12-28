@@ -50,6 +50,9 @@ pub struct Phone {
     print: String,
 }
 
+/// Playlist -> músicas, na ordem feita no celular.
+pub type Orders = std::collections::HashMap<String, Vec<String>>;
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Conf {
@@ -61,6 +64,8 @@ struct Conf {
     /// última sincronização completa e a revisão do banco nela
     last: Option<f64>,
     rev: i64,
+    /// playlists com ordem própria no celular, como estavam na última sincronização
+    orders: Orders,
 }
 
 struct Pairing {
@@ -89,6 +94,7 @@ pub struct Status {
     pub waiting: bool,
     /// resumo da última sincronização desde que o app abriu
     pub summary: Vec<String>,
+    pub orders: Orders,
     pub error: Option<String>,
 }
 
@@ -296,7 +302,7 @@ impl Link {
     pub fn status(&self) -> Status {
         let conf = self.conf.lock().unwrap().clone();
         let run = self.run.lock().unwrap();
-        Status { phone: conf.phone, last: conf.last, progress: run.progress.clone(), waiting: run.waiting.is_some(), summary: run.summary.clone(), error: run.error.clone() }
+        Status { orders: conf.orders, phone: conf.phone, last: conf.last, progress: run.progress.clone(), waiting: run.waiting.is_some(), summary: run.summary.clone(), error: run.error.clone() }
     }
 
     /// Revisão do banco na última sincronização.
@@ -380,7 +386,7 @@ impl Link {
         {
             let mut conf = self.conf.lock().unwrap();
             conf.phone = Some(Phone { name, since: seconds(), print: hex(&Sha256::digest(&cert)) });
-            (conf.last, conf.rev) = (None, 0);
+            (conf.last, conf.rev, conf.orders) = (None, 0, Orders::new());
         }
         self.save()?;
         self.run.lock().unwrap().waiting = Some(Instant::now() + WAIT_TIME); // mostrar o QR code vale como o clique
@@ -399,7 +405,7 @@ impl Link {
         {
             let mut conf = self.conf.lock().unwrap();
             conf.phone = None;
-            (conf.last, conf.rev) = (None, 0);
+            (conf.last, conf.rev, conf.orders) = (None, 0, Orders::new());
         }
         {
             let mut run = self.run.lock().unwrap();
@@ -459,7 +465,7 @@ impl Link {
         }
     }
 
-    pub fn finish(&self, rev: i64, summary: Vec<String>) -> Res<()> {
+    pub fn finish(&self, rev: i64, summary: Vec<String>, orders: Orders) -> Res<()> {
         {
             let mut run = self.run.lock().unwrap();
             run.progress = None;
@@ -468,7 +474,7 @@ impl Link {
         }
         {
             let mut conf = self.conf.lock().unwrap();
-            (conf.last, conf.rev) = (Some(seconds()), rev);
+            (conf.last, conf.rev, conf.orders) = (Some(seconds()), rev, orders);
         }
         self.host.link_changed();
         self.save()

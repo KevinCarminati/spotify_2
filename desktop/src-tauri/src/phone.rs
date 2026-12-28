@@ -3,7 +3,7 @@
 //! ID, só mexe em músicas do banco, e o que ele manda é conferido antes de entrar.
 use crate::db::{fingerprint, seconds, Change, Db, Rename, Res};
 use crate::library::Library;
-use crate::link::{Link, Progress};
+use crate::link::{Link, Orders, Progress};
 use crate::track::{is_audio, norm, Track};
 use crate::{covers, lyrics, organize, track};
 use bytes::Bytes;
@@ -127,10 +127,14 @@ async fn route(link: &Link, host: Arc<dyn Host>, parts: &[&str], req: Request<In
                 /// o que mudou, em frases, para o PC mostrar também
                 #[serde(default)]
                 summary: Vec<String>,
+                /// não muda nada aqui: fica guardada para "Usar a ordem do celular"
+                #[serde(default)]
+                orders: Orders,
             }
-            let d: Done = read(req).await?;
+            let mut d: Done = read(req).await?;
+            d.orders.retain(|list, ids| is_id(list) && ids.iter().all(|id| is_id(id)));
             let now = with(h, |db| Ok(db.revision()))?;
-            link.finish(d.rev.clamp(0, now), d.summary).map_err(busy)?;
+            link.finish(d.rev.clamp(0, now), d.summary, d.orders).map_err(busy)?;
             ok(json!({}))
         }
         (Method::GET, ["v1", "library"]) => library(h),
@@ -329,7 +333,7 @@ fn lyrics_json(audio: &Path) -> Res<Option<Value>> {
         }
     }
     let lines: Vec<Value> = l.lines.iter().map(|x| json!({ "t": x.t.unwrap_or(0.0), "text": x.text })).collect();
-    Ok(Some(json!({ "synced": l.synced, "offset": l.offset, "lines": lines, "translations": translations })))
+    Ok(Some(json!({ "synced": l.synced, "offset": l.offset, "lines": lines, "translations": translations, "edited": lyrics::hand_edited(audio) })))
 }
 
 /// "Range: bytes=N-": continua uma cópia que parou no meio.

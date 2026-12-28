@@ -14,6 +14,7 @@ import 'package:spotify2_celular/core/cache.dart';
 import 'package:spotify2_celular/core/importer.dart';
 import 'package:spotify2_celular/core/link.dart';
 import 'package:spotify2_celular/core/lrclib.dart';
+import 'package:spotify2_celular/core/models.dart';
 import 'package:spotify2_celular/core/repo.dart';
 
 import 'fakes.dart';
@@ -152,11 +153,15 @@ void main() {
     bool file(String name) => File('$profile/musicas/$name').existsSync();
 
     /// Sincroniza; se houver a pergunta, mantém o que [keep] escolher.
-    Future<List<String>> sync([bool Function(Deletion d)? keep]) async {
+    Future<List<String>> sync([bool Function(Deletion d)? keep, bool? phone]) async {
       final asked = <String>[];
       void listen() {
         if (r.syncing.phase != SyncPhase.asking) return;
         asked.addAll([for (final d in r.syncing.deletions) '${d.here ? 'celular' : 'pc'}:${d.name}']);
+        for (final c in r.syncing.conflicts) {
+          asked.add('${c.kind.name}:${c.phone}|${c.pc}'.replaceAll('\n', ' '));
+          c.keepPhone = phone;
+        }
         r.syncing.answer({for (final d in r.syncing.deletions) if (keep?.call(d) ?? false) d});
       }
 
@@ -296,10 +301,10 @@ void main() {
       lrc.writeAsStringSync(before.replaceFirst('[offset:-500]\n', ''));
       await sync();
       expect((lrc.readAsStringSync().contains('offset'), offset(), r.lyricsShift(id)), (false, 0.0, 0.0));
-      // os tempos mudaram no PC: vale o do PC
+      // os tempos mudaram no PC: pergunta
       await r.setLyricsShift(id, 2);
       lrc.writeAsStringSync('[00:07.00]Outros tempos');
-      await sync();
+      expect(await sync(null, false), ['shift:2,0 s antes|No tempo original Os tempos da letra mudaram']);
       expect((lrc.readAsStringSync(), offset(), r.lyricsShift(id)), ('[00:07.00]Outros tempos', 0.0, 0.0));
       // letra trocada e ajustada no celular: vão juntas
       await r.saveFoundLyrics(r.tracks[id]!, '[00:02.00]Trocada de novo');
@@ -308,6 +313,86 @@ void main() {
       await sync();
       expect(lrc.readAsStringSync(), '[offset:+500]\n[00:02.00]Trocada de novo');
       expect((offset(), r.lyricsShift(id), r.pending), (0.5, 0.0, 0));
+    });
+
+    test('mudou nos dois lados: pergunta qual manter', () async {
+      final id = r.tracks.values.firstWhere((x) => x.title == 'Um certo').id;
+      final lrc = File('$profile/musicas/0001 - A - Um certo.lrc');
+      Lyrics now() => r.cache.lyricsNow(r.tracks[id]!)!;
+      lrc.writeAsStringSync('[00:01.00]Base');
+      await sync();
+      // mudou só no celular: passa direto
+      await r.saveFoundLyrics(r.tracks[id]!, '[00:01.00]Do celular');
+      expect(await sync(), isEmpty);
+      expect(lrc.readAsStringSync(), contains('Do celular'));
+      // só a tradução mudou no PC: não é conflito
+      await r.saveFoundLyrics(r.tracks[id]!, '[00:01.00]Do celular 2');
+      File('$profile/musicas/0001 - A - Um certo.es.lrc').writeAsStringSync('[00:01.00]Hola');
+      expect(await sync(), isEmpty);
+      expect(lrc.readAsStringSync(), contains('Do celular 2'));
+      // letra: desistir não muda nada; depois, a do PC; depois, a do celular
+      await r.saveFoundLyrics(r.tracks[id]!, '[00:01.00]Celular 3');
+      lrc.writeAsStringSync('[00:01.00]PC 3');
+      const ask = ['lyrics:“Celular 3” 1 frase, com tempos|“PC 3” 1 frase, com tempos'];
+      expect(await sync(), ask);
+      expect((r.syncing.phase, now().lines.first.text, lrc.readAsStringSync()), (SyncPhase.idle, 'Celular 3', '[00:01.00]PC 3'));
+      expect(await sync(null, false), ask);
+      expect((now().lines.first.text, lrc.readAsStringSync(), r.pending), ('PC 3', '[00:01.00]PC 3', 0));
+      expect(r.syncing.summary, contains('1 versão do PC mantida'));
+      await r.saveFoundLyrics(r.tracks[id]!, '[00:01.00]Celular 4');
+      lrc.writeAsStringSync('[00:01.00]PC 4');
+      expect((await sync(null, true)).length, 1);
+      expect((now().lines.first.text, lrc.readAsStringSync()), ('Celular 4', '[00:01.00]Celular 4'));
+      expect(r.syncing.summary, contains('1 versão do celular mantida'));
+      // ajuste de tempo
+      await r.setLyricsShift(id, 0.5);
+      lrc.writeAsStringSync('[offset:-1000]\n[00:01.00]Celular 4');
+      expect(await sync(null, true), ['shift:0,5 s antes|1,0 s depois']);
+      expect((lrc.readAsStringSync(), now().offset, r.lyricsShift(id)), ('[offset:+500]\n[00:01.00]Celular 4', 0.5, 0.0));
+      // nome
+      Future<void> onPc(String title) async {
+        final c = await pc.call('rename_songs', {'names': [{'id': id, 'artist': 'A', 'title': title}]}).then((_) => true);
+        expect(c, isTrue);
+        await pc.settle();
+      }
+
+      await r.renameTrack(id, 'A', 'Nome do celular');
+      await onPc('Nome do PC');
+      expect(await sync(null, false), ['name:Nome do celular — A|Nome do PC — A']);
+      expect(r.tracks[id]!.title, 'Nome do PC');
+      await r.renameTrack(id, 'A', 'Um certo');
+      await onPc('Outro nome');
+      expect((await sync(null, true)).length, 1);
+      expect((r.tracks[id]!.title, lrc.existsSync()), ('Um certo', true));
+      await pc.settle();
+      // letra apagada no PC: manter devolve; não manter apaga aqui
+      lrc.deleteSync();
+      expect(await sync((_) => true), ['celular:Um certo — A']);
+      expect((lrc.readAsStringSync(), now().offset), ('[offset:+500]\n[00:01.00]Celular 4\n', 0.5));
+      lrc.deleteSync();
+      expect(await sync(), ['celular:Um certo — A']);
+      expect((lrc.existsSync(), r.tracks[id]!.lyrics), (false, false));
+      expect(await sync(), isEmpty);
+      expect(r.syncing.summary, ['Já estava tudo em dia.']);
+    });
+
+    test('a ordem do celular chega ao PC sem mudar nada lá', () async {
+      final list = r.playlists.firstWhere((p) => p.label == 'Do PC').id;
+      final here = r.playlist(list)!.tracks, before = await pc.songs('Do PC');
+      expect(((await pc.call('link_info') as Map)['orders'] as Map)[list], here);
+      expect(r.orderDiffers(list), isTrue);
+      final there = ((await pc.call('load') as Map)['playlists'] as List).firstWhere((p) => p['id'] == list)['tracks'];
+      await pc.call('edit', {'edit': {'op': 'order', 'list': list, 'base': there, 'tracks': here}});
+      await sync();
+      expect((r.orderDiffers(list), r.hasOwnOrder(list), r.playlist(list)!.tracks.join()), (false, true, here.join()));
+      await pc.call('undo');
+      expect(await pc.songs('Do PC'), before);
+      await sync();
+      expect(r.orderDiffers(list), isTrue);
+      await r.usePcOrder(list);
+      await sync();
+      expect(((await pc.call('link_info') as Map)['orders'] as Map).containsKey(list), isFalse);
+      await r.setOrder(list, here);
     });
 
     test('pergunta antes de apagar, e o que for mantido volta', () async {

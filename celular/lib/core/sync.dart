@@ -7,8 +7,21 @@ class Deletion {
   final String id;
   final String name;
   final bool playlist;
+  final bool lyrics; // só a letra; a música fica
   final bool here; // true: some do celular; false: some do PC
-  const Deletion(this.id, this.name, {this.playlist = false, required this.here});
+  const Deletion(this.id, this.name, {this.playlist = false, this.lyrics = false, required this.here});
+}
+
+enum ConflictKind { lyrics, name, shift }
+
+/// A mesma coisa mudou no celular e no PC desde a última sincronização: o usuário escolhe.
+class Conflict {
+  final String id;
+  final ConflictKind kind;
+  final String title;
+  final String phone, pc; // as duas versões, para mostrar
+  bool? keepPhone; // null: ainda não escolheu
+  Conflict(this.id, this.kind, this.title, {required this.phone, required this.pc});
 }
 
 /// Andamento da sincronização, para o botão e a janela.
@@ -21,12 +34,13 @@ class SyncState extends ChangeNotifier {
   String? error;
   bool unknown = false; // o PC esqueceu este celular
   List<Deletion> deletions = const [];
+  List<Conflict> conflicts = const [];
   List<String> summary = const [];
   Completer<Set<Deletion>?>? _answer;
 
   bool get busy => phase == SyncPhase.finding || phase == SyncPhase.asking || phase == SyncPhase.running;
 
-  /// Resposta à pergunta: o que manter. null = desistir da sincronização.
+  /// Resposta às perguntas: dos apagados, o que manter; dos [conflicts], o que ficou em cada um. null = desistir da sincronização.
   void answer(Set<Deletion>? keep) {
     if (_answer?.isCompleted == false) _answer!.complete(keep);
   }
@@ -60,7 +74,8 @@ class _SyncJob {
   LocalData get local => repo.local;
   Cache get cache => repo.cache;
   final List<String> problems = [];
-  var received = 0, sent = 0, lyrics = 0, erased = 0, kept = 0, renamed = 0;
+  var received = 0, sent = 0, lyrics = 0, erased = 0, kept = 0, renamed = 0, fromPhone = 0, fromPc = 0;
+  final Set<String> _keepShift = {}; // ajustes de tempo que valem mesmo com a letra mudada no PC
 
   void _check() {
     if (pc.closed) throw _Cancelled();
@@ -84,7 +99,7 @@ class _SyncJob {
     await pc.begin();
     final before = {for (final p in repo.playlists) p.id: '${p.name}|${p.tracks.join(',')}'};
     var remote = _Remote(await pc.send('GET', 'library') as Map<String, dynamic>);
-    await _askDeletions(remote);
+    await _ask(remote);
     await _rescue(remote);
     await _push(remote);
     remote = _Remote(await pc.send('GET', 'library') as Map<String, dynamic>);
@@ -101,19 +116,98 @@ class _SyncJob {
       if (renamed > 0) n(renamed, 'nome corrigido no PC', 'nomes corrigidos no PC'),
       if (lists > 0) n(lists, 'playlist atualizada', 'playlists atualizadas'),
       if (lyrics > 0) n(lyrics, 'letra atualizada', 'letras atualizadas'),
+      if (fromPhone > 0) n(fromPhone, 'versão do celular mantida', 'versões do celular mantidas'),
+      if (fromPc > 0) n(fromPc, 'versão do PC mantida', 'versões do PC mantidas'),
       if (erased > 0) n(erased, 'item apagado', 'itens apagados'),
       if (kept > 0) n(kept, 'item mantido', 'itens mantidos'),
       ...problems,
     ];
     if (state.summary.isEmpty) state.summary = ['Já estava tudo em dia.'];
-    await pc.send('POST', 'done', {'rev': remote.rev, 'summary': state.summary});
+    await pc.send('POST', 'done', {
+      'rev': remote.rev,
+      'summary': state.summary,
+      'orders': {for (final p in repo.playlists) if (repo.hasOwnOrder(p.id)) p.id: p.tracks},
+    });
     repo.syncedAt = nowSec();
     await repo._saveSnapshot();
   }
 
-  // ------------------------------------------------- pergunta antes de apagar
-  Future<void> _askDeletions(_Remote r) async {
-    String label(Track t) => t.artist.isEmpty ? t.label : '${t.label} — ${t.artist}';
+  // ------------------------------------------------- perguntas, antes de mudar qualquer coisa
+  static String label(Track t) => t.artist.isEmpty ? t.label : '${t.label} — ${t.artist}';
+
+  /// O que mudou nos dois lados. Mudança em um lado só passa direto.
+  Future<List<Conflict>> _conflicts(_Remote r) async {
+    final list = <Conflict>[];
+    Future<Map<String, dynamic>?> lyricsOf(String id) async {
+      Map<String, dynamic>? j;
+      await _try(() async => j = await pc.send('GET', 'tracks/$id/lyrics') as Map<String, dynamic>);
+      return j;
+    }
+
+    for (final id in local.pendingLyrics) {
+      final t = r.tracks[id];
+      if (t == null || !t.lyrics || local.stamps[id] == t.lyricsStamp) continue;
+      final text = await cache.phoneLyricsText(id);
+      final mine = text == null ? null : parseLrc(text);
+      final json = await lyricsOf(id);
+      if (mine == null || json == null) continue;
+      final theirs = Lyrics.fromJson(json), before = cache.pcLyrics(id);
+      if (theirs.sameAs(mine) || (before != null && theirs.sameAs(before))) continue; // igual, ou só mudou a tradução
+      String show(Lyrics l) {
+        final first = l.lines.map((x) => x.text).firstWhere((x) => x.isNotEmpty && x != '♪', orElse: () => '♪');
+        return '“$first”\n${l.lines.length} ${l.lines.length == 1 ? 'frase' : 'frases'}, ${l.synced ? 'com tempos' : 'sem tempos'}';
+      }
+
+      list.add(Conflict(id, ConflictKind.lyrics, label(repo.tracks[id] ?? t),
+          phone: show(mine), pc: '${show(theirs)}${json['edited'] == true ? '\nEditada à mão' : ''}'));
+    }
+    for (final e in local.names.entries) {
+      final now = r.tracks[e.key], before = repo._pcTracks[e.key];
+      if (now == null || before == null) continue;
+      final (artist, title) = e.value;
+      if ((now.artist, now.title) == (before.artist, before.title) || (now.artist, now.title) == (artist, title)) continue;
+      list.add(Conflict(e.key, ConflictKind.name, label(before),
+          phone: label(before.copyWith(artist: artist, title: title)), pc: label(now)));
+    }
+    for (final e in local.shift.entries) {
+      final id = e.key, t = r.tracks[id], here = cache.pcLyrics(id);
+      if (t == null || here == null || !t.lyrics || local.phoneLyrics.contains(id) || local.stamps[id] == t.lyricsStamp) continue;
+      final json = await lyricsOf(id);
+      if (json == null) continue;
+      final there = Lyrics.fromJson(json);
+      final want = here.offset + e.value;
+      if (!there.synced || Lyrics.near(there.offset, want)) continue;
+      final times = there.sameTimes(here);
+      if (times && Lyrics.near(there.offset, here.offset)) continue;
+      String show(double v) =>
+          v.abs() < 0.02 ? 'No tempo original' : '${v.abs().toStringAsFixed(1).replaceAll('.', ',')} s ${v > 0 ? 'antes' : 'depois'}';
+      list.add(Conflict(id, ConflictKind.shift, label(repo.tracks[id] ?? t),
+          phone: show(want), pc: '${show(there.offset)}${times ? '' : '\nOs tempos da letra mudaram'}'));
+    }
+    return list;
+  }
+
+  Future<void> _settle(Conflict c) async {
+    final id = c.id;
+    c.keepPhone! ? fromPhone++ : fromPc++;
+    switch (c.kind) {
+      case ConflictKind.lyrics when c.keepPhone!:
+        local.replaced.add(id); // toma o lugar da do PC, que vai para a Lixeira
+      case ConflictKind.lyrics:
+        await cache.dropPhoneLyrics(id);
+        for (final s in [local.phoneLyrics, local.pendingLyrics, local.replaced]) {
+          s.remove(id);
+        }
+        local.shift.remove(id); // era da letra do celular
+      case ConflictKind.name:
+        if (!c.keepPhone!) local.names.remove(id);
+      case ConflictKind.shift:
+        c.keepPhone! ? _keepShift.add(id) : local.shift.remove(id);
+    }
+  }
+
+  Future<void> _ask(_Remote r) async {
+    final conflicts = await _conflicts(r);
     final list = <Deletion>[];
     for (final id in r.erased) {
       final t = repo.tracks[id] ?? local.tracks[id];
@@ -122,6 +216,12 @@ class _SyncJob {
     for (final id in local.pendingErase) {
       final t = r.tracks[id];
       if (t != null) list.add(Deletion(id, label(t), here: false));
+    }
+    for (final t in r.tracks.values) {
+      // a letra que estava aqui foi apagada no PC
+      final mine = repo.tracks[t.id];
+      if (mine == null || t.lyrics || t.missing || local.phoneLyrics.contains(t.id) || !cache.has(mine)) continue;
+      if (cache.pcLyrics(t.id) != null) list.add(Deletion(t.id, label(mine), lyrics: true, here: true));
     }
     final gone = {for (final c in local.changes) if (c.op == 'delete') c.list};
     for (final p in repo._pcPlaylists) {
@@ -132,9 +232,10 @@ class _SyncJob {
     for (final p in r.playlists) {
       if (gone.contains(p.id)) list.add(Deletion(p.id, p.name, playlist: true, here: false));
     }
-    if (list.isEmpty) return;
+    if (list.isEmpty && conflicts.isEmpty) return;
     state
       ..deletions = list
+      ..conflicts = conflicts
       .._answer = Completer()
       ..show(SyncPhase.asking);
     // o PC fecha a porta se o celular ficar calado; pensar na resposta pode demorar
@@ -149,8 +250,11 @@ class _SyncJob {
     } finally {
       clock.cancel();
     }
-    if (keep == null) throw _Cancelled();
+    if (keep == null || conflicts.any((c) => c.keepPhone == null)) throw _Cancelled();
     _check();
+    for (final c in conflicts) {
+      await _settle(c);
+    }
     for (final d in list) {
       keep.contains(d) ? await _keep(d) : await _erase(d);
     }
@@ -161,6 +265,11 @@ class _SyncJob {
 
   Future<void> _erase(Deletion d) async {
     if (!d.here) return; // vai em `_push`
+    if (d.lyrics) {
+      await cache.dropLyrics(d.id);
+      local.shift.remove(d.id);
+      return;
+    }
     if (d.playlist) {
       local.changes = [for (final c in local.changes) if (c.list != d.id) c];
       repo._pcPlaylists = [for (final p in repo._pcPlaylists) if (p.id != d.id) p];
@@ -173,6 +282,13 @@ class _SyncJob {
 
   /// O que o usuário manteve volta para o outro aparelho, com o mesmo ID.
   Future<void> _keep(Deletion d) async {
+    if (d.lyrics) {
+      // a cópia daqui volta para o PC (sem as traduções, se elas também foram apagadas lá)
+      await cache.savePhoneLyrics(d.id, lrcOf(cache.pcLyrics(d.id)!));
+      local.phoneLyrics.add(d.id);
+      local.pendingLyrics.add(d.id);
+      return;
+    }
     if (!d.playlist) {
       d.here ? await _own(d.id) : local.pendingErase.remove(d.id);
     } else if (d.here) {
@@ -280,8 +396,8 @@ class _SyncJob {
     await repo._saveSnapshot();
   }
 
-  /// O ajuste de tempo feito aqui passa para a letra do PC. Se a letra ou o ajuste mudaram lá,
-  /// vale o do PC: o daqui era para outra versão.
+  /// O ajuste de tempo feito aqui passa para a letra do PC. Se a letra ou o ajuste mudaram lá, só
+  /// com a escolha do usuário (`_conflicts`).
   Future<void> _pushShifts(_Remote r) async {
     for (final e in [...local.shift.entries]) {
       final id = e.key;
@@ -293,10 +409,8 @@ class _SyncJob {
       final there = now;
       if (there != null) {
         final l = Lyrics.fromJson(there);
-        bool near(double a, double b) => (a - b).abs() < 0.02;
-        final same = l.synced && here.synced && near(l.offset, here.offset) && l.lines.length == here.lines.length &&
-            [for (final (i, x) in l.lines.indexed) near(x.t, here.lines[i].t)].every((ok) => ok);
-        if (same) {
+        final same = l.sameTimes(here) && Lyrics.near(l.offset, here.offset);
+        if (l.synced && (same || _keepShift.contains(id))) {
           final to = ((here.offset + e.value) * 1000).round() / 1000;
           var saved = false;
           await _try(() async {

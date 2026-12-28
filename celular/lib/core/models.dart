@@ -162,6 +162,16 @@ class LyricLine {
 }
 
 class Lyrics {
+  static bool near(double a, double b) => (a - b).abs() < 0.02; // o .lrc guarda centésimos
+
+  /// As frases têm os mesmos tempos (o texto pode ter sido corrigido).
+  bool sameTimes(Lyrics o) =>
+      synced == o.synced && lines.length == o.lines.length && (!synced || [for (final (i, x) in lines.indexed) near(x.t, o.lines[i].t)].every((ok) => ok));
+
+  /// Mesma letra, sem contar as traduções.
+  bool sameAs(Lyrics o) =>
+      sameTimes(o) && near(offset, o.offset) && [for (final (i, x) in lines.indexed) x.text == o.lines[i].text].every((ok) => ok);
+
   final bool synced;
   final double offset; // somado ao tempo da música para achar a linha
   final List<LyricLine> lines;

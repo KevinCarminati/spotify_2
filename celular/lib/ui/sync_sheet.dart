@@ -107,10 +107,84 @@ class _SyncPanelState extends State<SyncPanel> {
             activeColor: C.accent,
             checkColor: C.ink,
             dense: true,
-            title: Text(d.playlist ? 'Playlist “${d.name}”' : d.name, style: const TextStyle(fontSize: 15)),
+            title: Text(d.playlist ? 'Playlist “${d.name}”' : d.lyrics ? 'Letra de ${d.name}' : d.name, style: const TextStyle(fontSize: 15)),
             onChanged: (v) => setState(() => v! ? _keep.remove(d) : _keep.add(d)),
           ),
       ];
+
+  String? _missing; // aviso: falta escolher
+
+  void _pick(Iterable<Conflict> list, bool phone) => setState(() {
+        for (final c in list) {
+          c.keepPhone = phone;
+        }
+        _missing = null;
+      });
+
+  Widget _version(Conflict c, bool phone) {
+    final on = c.keepPhone == phone;
+    return Expanded(
+      child: Semantics(
+        button: true,
+        selected: on,
+        child: Material(
+          color: on ? C.accent.withValues(alpha: 0.18) : Colors.white.withValues(alpha: 0.06),
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10), side: BorderSide(color: on ? C.accent : Colors.transparent, width: 1.5)),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () => _pick([c], phone),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Expanded(child: Text(phone ? 'Celular' : 'PC', style: const TextStyle(color: C.sub, fontSize: 12.5))),
+                  if (on) const Icon(Icons.check_circle, color: C.accent, size: 16),
+                ]),
+                const SizedBox(height: 4),
+                Text(phone ? c.phone : c.pc, maxLines: 5, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, height: 1.35)),
+              ]),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _choices(List<Conflict> list) => [
+        const SheetTitle('Mudou nos dois. Qual manter?'),
+        _note('Escolha uma versão de cada. A outra é substituída.'),
+        if (list.length > 1)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 6, 20, 4),
+            child: Wrap(spacing: 8, runSpacing: 8, children: [
+              Pill('Usar todas do celular', onTap: () => _pick(list, true)),
+              Pill('Usar todas do PC', onTap: () => _pick(list, false)),
+            ]),
+          ),
+        for (final c in list)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(c.title, style: const TextStyle(fontSize: 15)),
+              Text(switch (c.kind) { ConflictKind.lyrics => 'Letra', ConflictKind.name => 'Nome', ConflictKind.shift => 'Tempo da letra' },
+                  style: const TextStyle(color: C.sub, fontSize: 12.5)),
+              const SizedBox(height: 8),
+              IntrinsicHeight(
+                child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [_version(c, true), const SizedBox(width: 8), _version(c, false)]),
+              ),
+            ]),
+          ),
+      ];
+
+  void _answer(SyncState s) {
+    final left = s.conflicts.where((c) => c.keepPhone == null).length;
+    if (left > 0) {
+      setState(() => _missing = 'Falta escolher uma versão em $left ${left == 1 ? 'item' : 'itens'}.');
+      return;
+    }
+    s.answer({..._keep});
+  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -119,19 +193,29 @@ class _SyncPanelState extends State<SyncPanel> {
           final s = repo.syncing;
           return Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: switch (s.phase) {
             SyncPhase.asking => [
-                const SheetTitle('Apagar também?'),
-                _note('Isto foi apagado de um lado. Desmarque o que quiser manter: volta para o outro aparelho.'),
+                if (s.conflicts.isNotEmpty) ..._choices(s.conflicts),
+                if (s.conflicts.isNotEmpty && s.deletions.isNotEmpty) const SizedBox(height: 18),
+                if (s.deletions.isNotEmpty) ...[
+                  const SheetTitle('Apagar também?'),
+                  _note('Isto foi apagado de um lado. Desmarque o que quiser manter: volta para o outro aparelho.'),
+                ],
                 ..._group('Do celular', s.deletions.where((d) => d.here)),
                 ..._group('Do PC', s.deletions.where((d) => !d.here)),
                 if (s.deletions.any((d) => !d.here && !d.playlist)) _note('As músicas do PC vão para a Lixeira do Windows.'),
+                if (_missing != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: Semantics(liveRegion: true, child: _note(_missing!, color: const Color(0xFFFF8A80))),
+                  ),
                 _button(
-                    switch (s.deletions.length - _keep.length) {
+                    s.conflicts.isNotEmpty ? 'Continuar' : switch (s.deletions.length - _keep.length) {
                       0 => 'Manter tudo',
                       1 => 'Apagar 1 item',
                       final n => 'Apagar $n itens',
                     },
-                    () => s.answer({..._keep})),
-                Center(child: TextButton(onPressed: _cancel, child: const Text('Agora não'))),
+                    () => _answer(s)),
+                Center(child: TextButton(
+                        style: TextButton.styleFrom(foregroundColor: C.sub), onPressed: _cancel, child: const Text('Agora não'))),
               ],
             SyncPhase.finding || SyncPhase.running => [
                 const SheetTitle('Sincronizando'),

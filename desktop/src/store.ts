@@ -88,6 +88,8 @@ export type LinkInfo = {
   waiting: boolean;
   /** o que mudou na última sincronização */
   summary: string[];
+  /** playlists com ordem própria no celular, na última sincronização */
+  orders: Record<string, string[]>;
   error: string | null;
   pending: number;
   folder: string | null;
@@ -208,6 +210,18 @@ export const moveIn = (list: string, tracks: string[], before: string | null) =>
   attempt(save({ op: "move", list, tracks, before }));
 export const reorder = (list: string, base: string[], tracks: string[]) =>
   attempt(save({ op: "order", list, base, tracks }));
+/** A playlist na ordem do celular, se for diferente da daqui. As que só estão no PC ficam no fim. */
+export function phoneOrder(p: Playlist) {
+  const theirs = linkInfo.get()?.orders[p.id];
+  if (!theirs) return null;
+  const [here, there] = [new Set(p.tracks), new Set(theirs)];
+  const shared = theirs.filter((id) => here.has(id));
+  if (p.tracks.filter((id) => there.has(id)).every((id, i) => id === shared[i])) return null;
+  return [...shared, ...p.tracks.filter((id) => !there.has(id))];
+}
+export async function usePhoneOrder(p: Playlist, tracks: string[]) {
+  if (await attempt(reorder(p.id, p.tracks, tracks).then(() => true))) notify(`“${listName(p.id)}” ficou na ordem do celular.`, true);
+}
 export async function deleteList(list: string) {
   const name = listName(list);
   if (await attempt(save({ op: "delete", list }))) notify(`Playlist “${name}” excluída. Os arquivos continuam no PC.`, true);

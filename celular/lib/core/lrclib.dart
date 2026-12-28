@@ -213,6 +213,23 @@ String toLrc(LrcResult r) {
 }
 
 // ------------------------------------------------------------- formato LRC
+/// A letra guardada do PC de volta em texto .lrc (sem as traduções).
+String lrcOf(Lyrics l) {
+  if (!l.synced) return '${[for (final x in l.lines) x.text].join('\n')}\n';
+  String two(int n) => n.toString().padLeft(2, '0');
+  String time(double t) {
+    final cs = (t * 100).round();
+    return '[${two(cs ~/ 6000)}:${two(cs ~/ 100 % 60)}.${two(cs % 100)}]';
+  }
+
+  final ms = (l.offset * 1000).round();
+  return [
+    if (ms != 0) '[offset:${ms > 0 ? '+' : ''}$ms]',
+    for (final x in l.lines) '${time(x.t)}${x.text}',
+    '',
+  ].join('\n');
+}
+
 final _timeRe = RegExp(r'\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]');
 final _metaRe = RegExp(r'^\[(ar|ti|al|au|by|re|ve|tool|lang|length|offset|#)\s*:(.*)\]$', caseSensitive: false);
 final _wordRe = RegExp(r'<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>');

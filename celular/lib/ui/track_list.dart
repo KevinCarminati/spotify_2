@@ -69,7 +69,7 @@ class _TrackListScreenState extends State<TrackListScreen> {
         (c) => [
               SheetTitle(p.label),
               ListTile(leading: const Icon(Icons.swap_vert), title: const Text('Mudar a ordem'), onTap: () => Navigator.pop(c, 'ordem')),
-              if (repo.hasOwnOrder(p.id))
+              if (repo.orderDiffers(p.id))
                 ListTile(
                     leading: const Icon(Icons.computer),
                     title: const Text('Usar a ordem do PC'),

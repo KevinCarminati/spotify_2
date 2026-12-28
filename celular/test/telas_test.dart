@@ -326,6 +326,28 @@ void main() {
     expect(find.text('Apagar 2 itens'), findsOneWidget);
     await shot('25-perguntar');
     s
+      ..conflicts = [
+        Conflict('a', ConflictKind.lyrics, 'Fine China — Future, Juice WRLD',
+            phone: '“Primeira frase da letra nova”\n48 frases, com tempos', pc: '“Primeira frase”\n46 frases, com tempos\nEditada à mão'),
+        Conflict('b', ConflictKind.name, 'HYAENA — Travis Scott', phone: 'HYAENA — Travis Scott', pc: 'Hyaena — Travis Scott feat. Alguém'),
+      ]
+      ..deletions = const [Deletion('a', 'Lucid Dreams — Juice WRLD', lyrics: true, here: true)]
+      ..show(SyncPhase.asking);
+    await shot('30-qual-manter');
+    await tap(find.text('PC').first);
+    Future<void> roll(double dy) async {
+      await tester.drag(find.byType(SyncPanel), Offset(0, dy), warnIfMissed: false);
+      await wait();
+    }
+
+    await roll(-600);
+    await tap(find.text('Continuar'));
+    expect(find.text('Falta escolher uma versão em 1 item.'), findsOneWidget);
+    await shot('31-falta-escolher');
+    await roll(900);
+    await tap(find.text('Usar todas do celular'));
+    expect(s.conflicts.every((c) => c.keepPhone!), isTrue);
+    s
       ..step = 'send'
       ..done = 11
       ..total = 219

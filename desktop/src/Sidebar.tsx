@@ -1,10 +1,10 @@
-import { FilePlus2, Heart, Library, PanelLeft, Pencil, Play, Plus, Search, Settings, Trash2, WandSparkles } from "lucide-react";
+import { FilePlus2, Heart, Library, PanelLeft, Pencil, Play, Plus, Search, Settings, Smartphone, Trash2, WandSparkles } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 import { Art } from "./Art";
 import type { Item } from "./Menu";
 import { SyncButton } from "./Phone";
 import {
-  addFiles, askNewList, askRename, deleteList, drag, FAVORITES, library, menu, plural, send, state, useValue, type Playlist,
+  addFiles, askNewList, askRename, deleteList, drag, FAVORITES, library, menu, phoneOrder, plural, send, state, usePhoneOrder, useValue, type Playlist,
 } from "./store";
 
 export type Page = "search" | "organize" | "settings";
@@ -18,6 +18,8 @@ export function listActions(p: Playlist): Item[] {
     { label: "Tocar", icon: Play, off: !ids.length, run: () => send({ cmd: "play", ids, start: 0, view: p.id }) },
     { label: "Adicionar arquivos…", icon: FilePlus2, run: () => void addFiles(p.id) },
   ];
+  const order = phoneOrder(p);
+  if (order) items.push({ label: "Usar a ordem do celular", icon: Smartphone, run: () => void usePhoneOrder(p, order) });
   if (!p.favorites)
     items.push("---", { label: "Renomear…", icon: Pencil, run: () => askRename(p.id) },
       { label: "Excluir playlist", icon: Trash2, danger: true, run: () => void deleteList(p.id) });

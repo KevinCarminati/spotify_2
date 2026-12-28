@@ -73,7 +73,10 @@ void main() {
   test('ordem feita no celular não é mudança para o PC', () async {
     var r = await open();
     await r.setOrder('p', 'edcba'.split(''));
-    expect((ids(r, 'p'), r.pending), ('edcba', 0));
+    expect((ids(r, 'p'), r.pending, r.orderDiffers('p')), ('edcba', 0, true));
+    await r.setOrder('p', 'abcde'.split(''));
+    expect(r.orderDiffers('p'), isFalse, reason: 'igual à do PC: a opção não aparece');
+    await r.setOrder('p', 'edcba'.split(''));
     await r.addToPlaylist('p', ['f']); // música nova: no fim
     await r.removeFromPlaylist('p', ['c']);
     expect(ids(r, 'p'), 'edbaf');

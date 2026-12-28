@@ -341,6 +341,7 @@ class Repo extends ChangeNotifier {
       ..unknown = false
       ..summary = const []
       ..deletions = const []
+      ..conflicts = const []
       ..step = 'lists'
       ..done = 0
       ..total = 0
@@ -604,6 +605,14 @@ class Repo extends ChangeNotifier {
   // ------------------------------------------------- playlists e favoritas
   /// A ordem desta playlist foi feita no celular (não segue a do PC).
   bool hasOwnOrder(String id) => local.order.containsKey(id);
+
+  /// A ordem daqui é diferente da do PC. Só contam as músicas que estão nos dois.
+  bool orderDiffers(String id) {
+    if (!hasOwnOrder(id)) return false;
+    final here = playlist(id)?.tracks ?? const <String>[];
+    final pc = [for (final p in applyChanges(_pcPlaylists, local.changes)) if (p.id == id) ...p.tracks.where(here.contains)];
+    return pc.join(',') != here.join(',');
+  }
 
   /// Muda a ordem só neste celular: não é uma mudança para o PC.
   Future<void> setOrder(String id, List<String> ids) async {
