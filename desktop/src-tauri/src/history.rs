@@ -72,6 +72,17 @@ impl Meter {
     }
 }
 
+/// O que "Seu som" precisa para um mês.
+#[derive(Debug, Serialize)]
+pub struct Span {
+    /// do mês anterior e do mês, em ordem
+    plays: Vec<Heard>,
+    /// músicas tocadas pela primeira vez no mês
+    new: Vec<String>,
+    /// quando o histórico começou
+    oldest: Option<f64>,
+}
+
 /// O que o PC responde ao celular.
 #[derive(Debug, Default, Serialize)]
 pub struct Trade {
@@ -93,6 +104,13 @@ const SAVE: &str = "INSERT INTO plays (id, track_id, at, secs, title, artist, du
 fn save(con: &Connection, h: &Heard, done: bool) -> rusqlite::Result<usize> {
     let secs = (h.secs * 10.0).round() / 10.0;
     con.prepare_cached(SAVE)?.execute(params![h.id, h.track, h.at, secs, h.title, h.artist, h.duration, h.device, done])
+}
+/// Colunas a partir da segunda: id, track_id, at, secs, title, artist, duration, device.
+fn heard(r: &rusqlite::Row) -> rusqlite::Result<Heard> {
+    Ok(Heard {
+        id: r.get(1)?, track: r.get(2)?, at: r.get(3)?, secs: r.get(4)?, title: r.get(5)?,
+        artist: r.get(6)?, duration: r.get(7)?, device: r.get(8)?,
+    })
 }
 fn text(e: rusqlite::Error) -> String {
     format!("histórico: {e}")
@@ -129,6 +147,25 @@ impl Db {
         save(&self.con, h, done).map(drop).map_err(text)
     }
 
+    /// O mês que começa em `from` e vai até `to`, e o anterior, que começa em `before`.
+    pub fn span(&self, before: f64, from: f64, to: f64) -> Res<Span> {
+        let mut st = self
+            .con
+            .prepare_cached(
+                "SELECT seq, id, track_id, at, secs, title, artist, duration, device FROM plays \
+                 WHERE at >= ? AND at < ? ORDER BY at",
+            )
+            .map_err(text)?;
+        let plays = st.query_map([before, to], heard).map_err(text)?.collect::<Result<_, _>>().map_err(text)?;
+        let mut st = self
+            .con
+            .prepare_cached("SELECT track_id FROM plays GROUP BY track_id HAVING MIN(at) >= ? AND MIN(at) < ?")
+            .map_err(text)?;
+        let new = st.query_map([from, to], |r| r.get(0)).map_err(text)?.collect::<Result<_, _>>().map_err(text)?;
+        let oldest = self.con.query_row("SELECT MIN(at) FROM plays", [], |r| r.get(0)).map_err(text)?;
+        Ok(Span { plays, new, oldest })
+    }
+
     /// Recebe o que o celular ouviu e devolve o que ele ainda não tem, depois de `since`.
     pub fn trade(&mut self, db: &str, since: i64, plays: &[Heard], page: usize) -> Res<Trade> {
         let mine = self.meta("plays_id").ok_or("o histórico não está disponível")?;
@@ -145,14 +182,7 @@ impl Db {
                      WHERE seq > ? ORDER BY seq LIMIT ?",
                 )
                 .map_err(text)?;
-            let get = |r: &rusqlite::Row| {
-                let h = Heard {
-                    id: r.get(1)?, track: r.get(2)?, at: r.get(3)?, secs: r.get(4)?, title: r.get(5)?,
-                    artist: r.get(6)?, duration: r.get(7)?, device: r.get(8)?,
-                };
-                Ok((r.get(0)?, h))
-            };
-            let rows = st.query_map(params![since, page as i64 + 1], get).map_err(text)?;
+            let rows = st.query_map(params![since, page as i64 + 1], |r| Ok((r.get(0)?, heard(r)?))).map_err(text)?;
             rows.collect::<Result<_, _>>().map_err(text)?
         };
         let more = out.len() > page;
@@ -214,6 +244,19 @@ mod tests {
             m.add(3, step, song(10.0));
         }
         assert_eq!(m.done().unwrap().secs, 8.0, "música curta, tocada quase inteira");
+    }
+
+    #[test]
+    fn mes_e_mes_anterior() {
+        let (mut d, _) = db("mes");
+        assert_eq!(d.span(0.0, 1.0, 2.0).unwrap().oldest, None);
+        for (n, track, at) in [(1, 1, 50.0), (2, 1, 150.0), (3, 1, 250.0), (4, 2, 260.0), (5, 3, 300.0)] {
+            let h = Heard { at, id: format!("{n:016x}"), ..heard(track, 40.0) };
+            d.hear(&h, n != 4).unwrap();
+        }
+        let s = d.span(100.0, 200.0, 300.0).unwrap();
+        assert_eq!(s.plays.iter().map(|p| p.at).collect::<Vec<_>>(), [150.0, 250.0, 260.0], "a que ainda toca também aparece");
+        assert_eq!((s.new, s.oldest), (vec![format!("{:016x}", 2)], Some(50.0)));
     }
 
     #[test]

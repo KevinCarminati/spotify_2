@@ -17,6 +17,7 @@ import { Pair, SyncDialog, watchPhone } from "./Phone";
 import {
   artists, ask, drag, editing, FAVORITES, lastPlace, library, lyricsAt, lyricsSearch, menu, naming, pairing, plain, rescan, searching, send, showLyrics, state, syncing, toast, undo, useValue,
 } from "./store";
+import { Sound } from "./Sound";
 import { TrackList } from "./TrackList";
 
 function useSaved<T>(key: string, initial: T) {
@@ -133,6 +134,7 @@ export function App() {
         page={people.length ? null : page} onPage={open} />
       {page === "settings" ? <Settings covered={covered} />
         : page === "search" ? <Search covered={covered} onView={go} />
+        : page === "sound" ? <Sound covered={covered} onView={go} />
         : page === "organize" ? <Organize covered={covered} />
         : <TrackList key={view} view={view} onView={go} covered={covered} />}
       {people.map((name, i) => (

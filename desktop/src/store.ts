@@ -240,6 +240,13 @@ export function askNewList(tracks: string[] = [], then?: (id: string) => void) {
     },
   });
 }
+/** Cria e abre uma playlist já com o nome. */
+export async function createList(name: string, tracks: string[], then: (id: string) => void) {
+  const r = await attempt(save({ op: "create", name, tracks }));
+  if (!r) return;
+  notify(`${plural(r.count)} em “${name}”.`, true);
+  then(r.list);
+}
 export const askRename = (list: string) =>
   ask.set({
     title: "Renomear playlist", label: "Nome", value: listName(list), action: "Salvar",

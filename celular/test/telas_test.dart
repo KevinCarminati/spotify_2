@@ -47,6 +47,7 @@ void main() {
     }
 
     await font('Roboto', ['roboto-regular.ttf', 'roboto-medium.ttf', 'roboto-bold.ttf']);
+    await font('sans-serif-condensed', ['robotocondensed-bold.ttf']);
     await font('MaterialIcons', ['materialicons-regular.otf']);
     await shots.create(recursive: true);
     dir = await (await Directory('../_testes/celular_flutter').create(recursive: true)).createTemp('telas_');
@@ -84,6 +85,19 @@ void main() {
         },
       }));
     }
+    // histórico inventado: este mês e o anterior
+    final today = DateTime.now(), plays = <String>[];
+    void heard(int song, int month, int day, int hour) => plays.add(jsonEncode({
+          'id': '${plays.length}', 'track': 't$song', 'at': DateTime(today.year, today.month + month, day, hour).millisecondsSinceEpoch / 1000,
+          'secs': 170.0 + song, 'title': names[song][1], 'artist': names[song][0], 'duration': 180.0, 'device': day.isEven ? 'pc' : 'phone',
+        }));
+    for (var d = 1; d <= 28; d++) {
+      for (var i = 0; i < 2 + d * 7 % 9; i++) {
+        heard(const [0, 6, 2, 0, 8, 6, 0, 3][(d + i) % 8], 0, d, 14 + i);
+        if (i.isEven) heard(const [6, 6, 8, 5, 0][(d + i) % 5], -1, d, 14 + i);
+      }
+    }
+    await File('${dir.path}/historico.jsonl').writeAsString('${plays.join('\n')}\n');
     repo = await Repo.open();
     player = PlayerHandler(repo);
   });
@@ -323,8 +337,34 @@ void main() {
     await tap(find.text('Início'));
     await tap(find.text('Início')); // de novo: volta ao começo da aba
     await shot('21-inicio-pequena');
-    // sincronizar: sem parear, pede o QR code
+    // seu som
     await tester.binding.setSurfaceSize(const Size(390, 844));
+    await tap(find.text('Seu som').hitTestable());
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
+    await wait(700);
+    await shot('32-seu-som');
+    expect(find.textContaining(' de música'), findsOneWidget);
+    expect(find.textContaining(' que em '), findsOneWidget);
+    await tester.tapAt(tester.getTopLeft(find.byType(AnimatedContainer).first) + const Offset(3, 1));
+    await wait();
+    expect(find.textContaining('Dia 1: '), findsOneWidget);
+    await tester.drag(find.byType(ListView).last, const Offset(0, -1500));
+    await shot('33-seu-som-fim');
+    await tap(find.text('Criar playlist com as mais tocadas'));
+    await wait(700);
+    await shot('34-playlist-do-mes');
+    final made = repo.playlists.last;
+    expect((made.tracks.length, made.label.contains(' de ')), (5, true));
+    await back();
+    await tester.drag(find.byType(ListView).last, const Offset(0, 1600));
+    await wait();
+    await tap(find.byTooltip('Mês anterior'));
+    expect(tester.widget<IconButton>(find.ancestor(of: find.byIcon(Icons.chevron_left), matching: find.byType(IconButton))).onPressed, isNull);
+    await shot('35-mes-anterior');
+    await back();
+    await repo.deletePlaylist(made.id);
+    await wait(3500);
+    // sincronizar: sem parear, pede o QR code
     await tap(find.byTooltip('Sincronizar').hitTestable());
     await shot('24-conectar');
     expect(find.text('Ler QR code'), findsOneWidget);

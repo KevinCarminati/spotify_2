@@ -6,6 +6,7 @@ import '../core/text.dart';
 import 'add_music.dart';
 import 'nav.dart';
 import 'settings.dart';
+import 'sound.dart';
 import 'sync_sheet.dart';
 import 'widgets.dart';
 
@@ -62,6 +63,15 @@ class HomeTab extends StatelessWidget {
               cover: ListCover(trackIds: repo.library, library: true, size: 44),
               title: 'Todas as músicas',
               onTap: () => openLibrary(context)),
+          _QuickTile(
+              cover: Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(color: C.cardHi, borderRadius: BorderRadius.circular(6)),
+                child: const Icon(Icons.graphic_eq, color: C.accent, size: 24),
+              ),
+              title: 'Seu som',
+              onTap: () => openSound(context)),
           for (final p in repo.userPlaylists.take(6))
             _QuickTile(cover: ListCover(trackIds: p.tracks, size: 44), title: p.label, onTap: () => openPlaylist(context, p)),
         ];

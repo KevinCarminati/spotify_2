@@ -9,6 +9,7 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:spotify2_celular/core/history.dart';
 import 'package:spotify2_celular/core/models.dart';
+import 'package:spotify2_celular/core/month.dart';
 import 'package:spotify2_celular/core/player.dart';
 import 'package:spotify2_celular/core/repo.dart';
 import 'package:spotify2_celular/core/text.dart';
@@ -214,6 +215,30 @@ void main() {
     expect(m.done()!.secs, 8.0, reason: 'música curta, quase inteira');
     play(a, 5);
     expect(m.done(), isNull, reason: 'pulada no começo');
+  });
+
+  test('seu som: contas do mês', () {
+    var n = 0;
+    Play play(String track, int month, int day, {double secs = 60, String title = 'Sumiu', String artist = 'Antigo', int hour = 12}) => Play(
+        id: '${n++}', track: track, at: DateTime(2027, month, day, hour).millisecondsSinceEpoch / 1000, secs: secs, title: title, artist: artist, duration: 200);
+    Track t(String id, String title, String artist) => Track(id: id, title: title, artist: artist, ext: 'mp3');
+    final tracks = {for (final x in [t('a', 'A', 'Future, Juice WRLD'), t('b', 'B', 'juice wrld'), t('c', 'C', 'Drake')]) x.id: x};
+    final all = [
+      play('a', 1, 5),
+      play('c', 4, 3), play('c', 4, 4), play('a', 4, 9),
+      play('a', 5, 1, hour: 23), play('a', 5, 2, hour: 23), play('b', 5, 3, secs: 200, hour: 23), play('c', 5, 9),
+      play('x', 5, 20), play('velho', 5, 21, title: 'A', artist: 'Future, Juice WRLD'),
+      play('a', 6, 1),
+    ];
+    final s = MonthSound(DateTime(2027, 5, 17), all, tracks);
+    expect([for (final x in s.songs) '${x.title}:${x.count}'].join(' '), 'A:3 B:1 Sumiu:1 C:1', reason: 'a que mudou de ID se junta pelo nome');
+    expect([for (final a in s.artists) '${a.key}:${a.secs.round()}'].join(' '), 'juice wrld:380 future:180 antigo:60 drake:60');
+    expect((s.total, s.previous, s.best, s.streak, s.hour, s.days.length), (500.0, 180.0, 2, 3, 23, 31));
+    expect((s.artists.first.song.title, s.stays, s.met?.title), ('A', false, 'B'));
+    expect((s.artistMove(0)!.$1, s.artistMove(3)!.$1, s.artistMove(2)!.$1), ('subiu 2', 'caiu 3', 'novo no mês'));
+    final jan = MonthSound(DateTime(2027), all, tracks);
+    expect((jan.previous, jan.artistMove(0), jan.met), (null, null, null), reason: 'sem mês anterior, não compara');
+    expect((MonthSound(DateTime(2027, 8), all, tracks).songs.isEmpty, listened(3900), listened(3600), listened(125)), (true, '1 h 05', '1 h', '2 min'));
   });
 
   test('histórico: sobrevive a reabrir, a linha cortada e à troca de ID', () async {

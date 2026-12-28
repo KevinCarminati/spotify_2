@@ -127,6 +127,12 @@ fn thumb_of(core: &Core, id: &str, size: u32) -> Option<PathBuf> {
     covers::thumb(&core.dir.join("miniaturas"), id, &path, size)
 }
 
+/// Histórico de um mês e do anterior, para "Seu som".
+#[tauri::command(async)]
+fn heard(core: tauri::State<Core>, before: f64, from: f64, to: f64) -> Res<history::Span> {
+    with_db(&core, |db| db.span(before, from, to))
+}
+
 /// Lê duração e presença de capa das músicas novas aos poucos, sem atrasar a abertura.
 fn scan_info(app: &AppHandle) {
     let core = app.state::<Core>();
@@ -1301,7 +1307,7 @@ pub fn run() {
             let _ = jobs.lock().unwrap().send((ctx.app_handle().clone(), req.uri().clone(), responder));
         })
         .invoke_handler(tauri::generate_handler![
-            load, player, cover_color, read_only, edit, undo, rescan, add_files, prefs, set_prefs,
+            load, player, heard, cover_color, read_only, edit, undo, rescan, add_files, prefs, set_prefs,
             lyrics_of, lyrics_search, lyrics_use, lyrics_write, lyrics_pick, fullscreen,
             editor_open, editor_text, editor_paste, editor_save, editor_export, editor_dirty, quit,
             settings, folder_add, folder_remove, folder_sub, open_backups,
