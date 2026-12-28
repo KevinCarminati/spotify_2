@@ -8,6 +8,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'autos.dart';
 import 'cache.dart';
 import 'history.dart';
 import 'importer.dart';
@@ -74,6 +75,8 @@ class Repo extends ChangeNotifier {
     if (!repo.phoneOnly) repo.link = PcLink.decode(await repo._readLink());
     if (!repo.phoneOnly) await repo._loadSnapshot();
     repo._rebuild();
+    repo.history.seen.addListener(repo.notifyListeners);
+    unawaited(repo.history.refresh()); // sem atrasar a abertura
     return repo;
   }
 
@@ -191,6 +194,17 @@ class Repo extends ChangeNotifier {
   List<Track> get everySong {
     final seen = <String>{};
     return resolve([...library, for (final p in playlists) ...p.tracks].where(seen.add));
+  }
+
+  (AutoLists, Object, Object, Object, DateTime)? _autos;
+
+  /// Listas automáticas. Refeitas quando o histórico ou a biblioteca mudam, e de hora em hora.
+  AutoLists get autos {
+    final a = _autos, now = DateTime.now(), plays = history.seen.value;
+    if (a != null && a.$2 == plays && a.$3 == tracks && a.$4 == library && now.difference(a.$5).inMinutes < 60) return a.$1;
+    final made = AutoLists(plays, everySong);
+    _autos = (made, plays, tracks, library, now);
+    return made;
   }
 
   /// Músicas que o artista fez ou de que participou.

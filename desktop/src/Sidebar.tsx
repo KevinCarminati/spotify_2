@@ -1,6 +1,7 @@
-import { AudioLines, FilePlus2, Heart, Library, PanelLeft, Pencil, Play, Plus, Search, Settings, Smartphone, Trash2, WandSparkles } from "lucide-react";
+import { AudioLines, FilePlus2, Flame, Heart, History, Library, PanelLeft, Pencil, Play, Plus, Search, Settings, Smartphone, Sparkles, Trash2, WandSparkles } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 import { Art } from "./Art";
+import { autos, KINDS } from "./autos";
 import type { Item } from "./Menu";
 import { SyncButton } from "./Phone";
 import {
@@ -30,17 +31,20 @@ export function Sidebar({ view, onView, small, onSmall, page, onPage }: Props) {
   const { order, playlists, tracks } = useValue(library);
   const s = useValue(state);
   const over = useValue(drag)?.over;
+  const auto = useValue(autos);
   const row = (id: string, name: string, count: number, art: ReactNode, p?: Playlist) => (
     <li key={id}>
       <button className="list" aria-current={view === id && !page ? "page" : undefined} title={small ? name : undefined}
-        data-list={id === "biblioteca" ? undefined : id} data-over={over === id ? "" : undefined}
+        data-list={id === "biblioteca" || id.startsWith("auto:") ? undefined : id} data-over={over === id ? "" : undefined}
         data-playing={s.playing && s.view === id ? "" : undefined} onClick={() => onView(id)}
         onContextMenu={(e: MouseEvent) => p && menu.set({ x: e.clientX, y: e.clientY, items: listActions(p) })}>
         <span className="thumb">{art}</span>
-        <span className="names"><strong>{name}</strong><span>{plural(count)}</span></span>
+        <span className="names"><strong>{name}</strong><span>{count < 0 ? "" : plural(count)}</span></span>
       </button>
     </li>
   );
+  const icons = { top: Flame, new: Sparkles, old: History };
+  const user = playlists.filter((p) => !p.favorites);
   const heart = <span className="tile red"><Heart size={20} fill="currentColor" /></span>;
   return (
     <nav className="panel sidebar" aria-label="Sua biblioteca">
@@ -59,11 +63,19 @@ export function Sidebar({ view, onView, small, onSmall, page, onPage }: Props) {
       </button>
       <ul>
         {row("biblioteca", "Todas as músicas", order.length, <span className="tile accent"><Library size={20} /></span>)}
-        {!playlists.some((p) => p.favorites) && row(FAVORITES, "Favoritas", 0, heart)}
-        {playlists.map((p) =>
-          row(p.id, p.favorites ? "Favoritas" : p.name, p.tracks.length,
-            p.favorites ? heart
-              : <Art track={p.tracks.map((id) => tracks.get(id)).find((t) => t?.cover) ?? tracks.get(p.tracks[0])} />, p))}
+        {(() => {
+          const p = playlists.find((p) => p.favorites);
+          return row(FAVORITES, "Favoritas", p?.tracks.length ?? 0, heart, p);
+        })()}
+        <li className="caption" aria-hidden>Automáticas</li>
+        {KINDS.map(({ kind, name }) => {
+          const Icon = icons[kind];
+          return row(`auto:${kind}`, name, auto?.[kind].ids.length ?? -1, <span className={`tile auto-${kind}`}><Icon size={20} /></span>);
+        })}
+        {user.length > 0 && <li className="caption" aria-hidden>Playlists</li>}
+        {user.map((p) =>
+          row(p.id, p.name, p.tracks.length,
+            <Art track={p.tracks.map((id) => tracks.get(id)).find((t) => t?.cover) ?? tracks.get(p.tracks[0])} />, p))}
       </ul>
       <SyncButton small={small} />
       {([["organize", "Organizar", WandSparkles], ["settings", "Configurações", Settings]] as const).map(([id, name, Icon]) => (

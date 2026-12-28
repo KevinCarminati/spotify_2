@@ -7,6 +7,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:spotify2_celular/core/autos.dart';
 import 'package:spotify2_celular/core/history.dart';
 import 'package:spotify2_celular/core/models.dart';
 import 'package:spotify2_celular/core/month.dart';
@@ -215,6 +216,30 @@ void main() {
     expect(m.done()!.secs, 8.0, reason: 'música curta, quase inteira');
     play(a, 5);
     expect(m.done(), isNull, reason: 'pulada no começo');
+  });
+
+  test('listas automáticas', () {
+    final now = DateTime(2027, 8, 15, 12);
+    var n = 0;
+    Play play(String track, int daysAgo, {String title = 'x', double secs = 60}) => Play(
+        id: '${n++}', track: track, at: now.subtract(Duration(days: daysAgo)).millisecondsSinceEpoch / 1000, secs: secs, title: title, artist: 'A', duration: 200);
+    Track t(String id, {bool missing = false}) => Track(id: id, title: id.toUpperCase(), artist: 'A', ext: 'mp3', missing: missing);
+    final songs = [t('novissima'), t('b'), t('c'), t('d'), t('e'), t('f'), t('sumida', missing: true), t('velha')];
+    final a = AutoLists([
+      for (var i = 0; i < 4; i++) play('b', 3),
+      play('c', 29), play('c', 40), play('c', 40), // 1 vez nos 30 dias
+      play('antigo', 2, title: 'D'), play('d', 5), // mudou de ID: soma
+      for (var i = 0; i < 3; i++) play('e', 200 - i * 40), // a última há 120 dias
+      play('f', 150), play('f', 150), // só 2 vezes: não era das mais ouvidas
+      play('nao-existe', 1), play('sumida', 1),
+    ], songs, now: now);
+    String show(AutoKind k) => a.ids[k]!.map((id) => '$id${a.notes[k] == null ? '' : ' ${a.notes[k]![id]}'}').join(', ');
+    expect(show(AutoKind.top), 'b 4 vezes, d 2 vezes, c 1 vez');
+    expect(show(AutoKind.fresh), 'velha, novissima');
+    expect(show(AutoKind.old), 'e há 4 meses');
+    expect(a.empty(AutoKind.old, now: now), 'Nada esquecido por enquanto.');
+    final first = AutoLists([Play(id: '1', track: 'b', at: DateTime(2026, 12, 28).millisecondsSinceEpoch / 1000, secs: 40, title: '', artist: '', duration: 0)], songs, now: DateTime(2026, 12, 29));
+    expect(first.empty(AutoKind.old, now: DateTime(2026, 12, 29)), endsWith('em março de 2027.'));
   });
 
   test('seu som: contas do mês', () {

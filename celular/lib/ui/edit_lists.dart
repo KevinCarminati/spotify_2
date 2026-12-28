@@ -35,8 +35,8 @@ Future<String?> askName(BuildContext context, {required String title, String ini
 }
 
 /// Cria uma playlist (e já põe [ids] nela, se vierem). Devolve o ID.
-Future<String?> newPlaylist(BuildContext context, {List<String> ids = const []}) async {
-  final name = await askName(context, title: 'Nova playlist', ok: 'Criar');
+Future<String?> newPlaylist(BuildContext context, {List<String> ids = const [], String initial = ''}) async {
+  final name = await askName(context, title: 'Nova playlist', initial: initial, ok: 'Criar');
   if (name == null) return null;
   final id = await repo.createPlaylist(name);
   if (ids.isNotEmpty) await repo.addToPlaylist(id, ids);

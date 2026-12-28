@@ -511,6 +511,7 @@ class _SyncJob {
     _check();
     try {
       await repo.history.sync(pc);
+      await repo.history.refresh();
     } on LinkError catch (e) {
       if (e.status == null || e.status == 401 || e.status == 410) rethrow;
       Log.write('histórico não sincronizado', e);

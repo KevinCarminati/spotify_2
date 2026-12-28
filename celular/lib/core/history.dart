@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'link.dart';
@@ -87,6 +88,9 @@ class History {
   final File _all, _new;
   final SharedPreferences _prefs;
   List<Play> pending = [];
+
+  /// Tudo o que foi ouvido, para as listas automáticas. Muda a cada música tocada ou sincronização.
+  final ValueNotifier<List<Play>> seen = ValueNotifier(const []);
   final Map<String, String> _moved = {}; // músicas que ganharam o ID do PC
   Future<void> _busy = Future.value(); // uma gravação de cada vez
 
@@ -139,6 +143,8 @@ class History {
         return [...l, for (final p in pending) if (!seen.contains(p.id)) p];
       });
 
+  Future<void> refresh() async => seen.value = await all();
+
   /// Guarda a música que ainda toca, para o caso de o app ser encerrado.
   void keep(Play? p) {
     if (p != null) _prefs.setString(_current, jsonEncode(_fix(p).toJson()));
@@ -151,6 +157,7 @@ class History {
           final x = _fix(p);
           pending.add(x);
           await _new.writeAsString(_lines([x]), mode: FileMode.append, flush: true);
+          seen.value = [...seen.value, x];
         }
         await _prefs.remove(_current);
       });

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../app.dart';
+import '../core/autos.dart';
 import '../core/models.dart';
 import '../core/text.dart';
 import 'add_music.dart';
@@ -375,6 +376,17 @@ class LibraryTab extends StatelessWidget {
                   onTap: () => openLibrary(context),
                 ),
                 if (fav != null) row(fav),
+                if (repo.hasData) ...[
+                  const SectionTitle('Automáticas'),
+                  for (final k in AutoKind.values)
+                    ListRow(
+                      cover: ListCover(auto: k),
+                      title: k.title,
+                      subtitle: plural(repo.autos.ids[k]!.length, 'música', 'músicas'),
+                      onTap: () => openAuto(context, k),
+                    ),
+                ],
+                if (repo.userPlaylists.isNotEmpty) const SectionTitle('Playlists'),
                 for (final p in repo.userPlaylists) row(p),
                 const SizedBox(height: 24),
               ]),

@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../app.dart';
+import '../core/autos.dart';
 import '../core/models.dart';
 import '../core/text.dart';
 import '../core/tint.dart';
@@ -117,12 +118,26 @@ class ListCover extends StatelessWidget {
   final bool favorites;
   final bool library;
   final bool round; // artista
+  final AutoKind? auto;
   const ListCover(
-      {super.key, required this.trackIds, this.size = 50, this.favorites = false, this.library = false, this.round = false});
+      {super.key, this.trackIds = const [], this.size = 50, this.favorites = false, this.library = false, this.round = false, this.auto});
 
   @override
   Widget build(BuildContext context) {
     final radius = round ? size / 2 : (size > 70 ? 10.0 : 6.0);
+    if (auto != null) {
+      final (color, icon) = switch (auto!) {
+        AutoKind.top => (const Color(0xFF8A3A1F), Icons.local_fire_department_outlined),
+        AutoKind.fresh => (const Color(0xFF1F5A4D), Icons.auto_awesome_outlined),
+        AutoKind.old => (const Color(0xFF4A3A86), Icons.history),
+      };
+      return Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(radius)),
+        child: Icon(icon, color: Colors.white, size: size * 0.46),
+      );
+    }
     if (favorites || library) {
       return Container(
         width: size,
@@ -292,8 +307,9 @@ class TrackTile extends StatelessWidget {
   final List<String> words;
   final Widget? trailing; // no lugar do ⋮
   final bool selectable;
+  final String? note; // no lugar da duração
   const TrackTile(
-      {super.key, required this.track, required this.onTap, this.inList, this.words = const [], this.trailing, this.selectable = true});
+      {super.key, required this.track, required this.onTap, this.inList, this.words = const [], this.trailing, this.selectable = true, this.note});
 
   @override
   Widget build(BuildContext context) {
@@ -343,10 +359,10 @@ class TrackTile extends StatelessWidget {
                         ]),
                       ),
                       if (playing) const Padding(padding: EdgeInsets.only(left: 8), child: PlayingBars()),
-                      if (track.duration != null)
+                      if (note != null || track.duration != null)
                         Padding(
                           padding: const EdgeInsets.only(left: 10),
-                          child: Text(fmtTime(Duration(seconds: track.duration!.floor())),
+                          child: Text(note ?? fmtTime(Duration(seconds: track.duration!.floor())),
                               style: const TextStyle(color: C.sub, fontSize: 12.5)),
                         ),
                     ]),

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../app.dart';
+import '../core/autos.dart';
 import '../core/models.dart';
 import 'track_list.dart';
 
@@ -17,6 +18,9 @@ void openPlaylist(BuildContext context, Playlist p) => Navigator.of(context).pus
 
 void openLibrary(BuildContext context) => Navigator.of(context).push(MaterialPageRoute(
     builder: (_) => const TrackListScreen(id: 'biblioteca', title: 'Todas as músicas', library: true)));
+
+void openAuto(BuildContext context, AutoKind k) => Navigator.of(context).push(MaterialPageRoute(
+    builder: (_) => TrackListScreen(id: 'auto:${k.name}', title: k.title, auto: k)));
 
 /// Músicas marcadas (segurar uma música começa). null = ninguém está escolhendo.
 class Selection {

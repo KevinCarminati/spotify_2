@@ -1,15 +1,16 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
-  ArrowDownToLine, ArrowLeft, ArrowUpToLine, ChevronDown, ChevronUp, Clock3, Ellipsis, Hash, Heart, Pause, Play, RefreshCw, Search, Shuffle, X,
+  ArrowDownToLine, ArrowLeft, ArrowUpToLine, ChevronDown, ChevronUp, Clock3, Ellipsis, Hash, Heart, ListPlus, Pause, Play, RefreshCw, Search, Shuffle, X,
 } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import { Art } from "./Art";
 import { ArtistLinks, artistsOf, everySong } from "./Artists";
+import { autoOf, autos, DAYS, emptyText, savedName } from "./autos";
 import type { Item } from "./Menu";
 import { listActions } from "./Sidebar";
 import { editName, songMenu } from "./songMenu";
 import {
-  addTo, ask, closeArtist, drag as dragging, everyTick, favorite, FAVORITES, fmt, library, menu, moveIn, notify, plain,
+  addTo, ask, askNewList, closeArtist, drag as dragging, everyTick, favorite, FAVORITES, fmt, library, menu, moveIn, notify, plain,
   plural, removeFrom, reorder, rescan, send, showArtist, state, useValue, type Track,
 } from "./store";
 
@@ -31,7 +32,7 @@ function Equalizer() {
 }
 
 type RowProps = {
-  line: Line; index: number; top: number; selected: boolean; current: boolean; playing: boolean; fav: boolean;
+  line: Line; index: number; top: number; selected: boolean; current: boolean; playing: boolean; fav: boolean; note?: string;
   onClick: (e: MouseEvent, l: Line) => void;
   onPlay: (l: Line) => void;
   onMenu: (e: MouseEvent, l: Line) => void;
@@ -40,7 +41,7 @@ type RowProps = {
 
 const quiet = (e: { stopPropagation: () => void }) => e.stopPropagation();
 
-const Row = memo(function Row({ line, index, top, selected, current, playing, fav, onClick, onPlay, onMenu, onDown }: RowProps) {
+const Row = memo(function Row({ line, index, top, selected, current, playing, fav, note, onClick, onPlay, onMenu, onDown }: RowProps) {
   const t = line.t;
   return (
     <div className="row" role="row" aria-rowindex={index + 1} aria-selected={selected} data-current={current || undefined}
@@ -63,7 +64,7 @@ const Row = memo(function Row({ line, index, top, selected, current, playing, fa
           <Heart size={16} fill={fav ? "currentColor" : "none"} />
         </button>
       </div>
-      <div className="cell dur" role="gridcell">{t.duration > 0 ? fmt(t.duration) : ""}</div>
+      <div className="cell dur" role="gridcell">{note ?? (t.duration > 0 ? fmt(t.duration) : "")}</div>
     </div>
   );
 });
@@ -100,7 +101,7 @@ function Partners({ tracks, me }: { tracks: Track[]; me: string }) {
 }
 const PARTNERS = 6;
 
-/** Lista de músicas: a biblioteca, uma playlist ou, com `artist`, a página dele. */
+/** Lista de músicas: a biblioteca, uma playlist, uma lista automática ou, com `artist`, a página dele. */
 export function TrackList({ view, artist, onView, covered }: { view: string; artist?: string; onView: (id: string) => void; covered: boolean }) {
   const lib = useValue(library);
   const s = useValue(state);
@@ -118,12 +119,15 @@ export function TrackList({ view, artist, onView, covered }: { view: string; art
 
   const playlist = lib.playlists.find((p) => p.id === view);
   const isLibrary = view === "biblioteca";
+  const auto = autoOf(view);
+  const lists = useValue(autos);
+  const made = auto && lists?.[auto.kind];
   const favorites = view === FAVORITES;
   const me = artist === undefined ? "" : plain(artist);
   const ids = useMemo(() => {
     if (artist !== undefined) return everySong(lib).filter((t) => artistsOf(t.artist).some((a) => a.key === me)).map((t) => t.id);
-    return isLibrary ? lib.order : playlist?.tracks ?? [];
-  }, [me, isLibrary, lib.order, playlist?.tracks, artist !== undefined && lib]);
+    return isLibrary ? lib.order : made?.ids ?? playlist?.tracks ?? [];
+  }, [me, isLibrary, lib.order, made?.ids, playlist?.tracks, artist !== undefined && lib]);
   const all = useMemo(() => {
     const seen = new Map<string, number>();
     const out: Line[] = [];
@@ -202,7 +206,7 @@ export function TrackList({ view, artist, onView, covered }: { view: string; art
   const idsOf = (lines: Line[]) => lines.map((l) => l.t.id);
   const only = (l: Line) => setSel({ keys: new Set([l.key]), last: l.key });
 
-  const why = artist !== undefined ? "Para escolher a ordem, use uma playlist." : isLibrary ? "“Todas as músicas” começa pelas mais novas. Para escolher a ordem, use uma playlist."
+  const why = auto ? "Esta lista se atualiza sozinha. Para escolher a ordem, salve como playlist." : artist !== undefined ? "Para escolher a ordem, use uma playlist." : isLibrary ? "“Todas as músicas” começa pelas mais novas. Para escolher a ordem, use uma playlist."
     : "Limpe a busca e a ordenação para mudar a ordem.";
   const move = (lines: Line[], before: Line | undefined) => {
     if (!canMove) return notify(why);
@@ -261,8 +265,18 @@ export function TrackList({ view, artist, onView, covered }: { view: string; art
       const next = inside ? Math.max(0, Math.min(rest, Math.floor(y / ROW))) : home;
       if (next !== to) setMoving({ keys: new Set(lines.map((l) => l.key)), to: (to = next) });
     };
-    // perto da borda, a lista rola (mais rápido quanto mais perto)
+    // perto da borda, a lista rola (mais rápido quanto mais perto); a barra lateral também, para
+    // chegar às playlists que não cabem na tela
+    const side = document.querySelector(".sidebar ul");
     const tick = () => {
+      const bar = side?.getBoundingClientRect();
+      if (side && bar && at.x >= bar.left && at.x <= bar.right && at.y >= bar.top - EDGE && at.y <= bar.bottom + EDGE) {
+        const go = at.y < bar.top + EDGE / 2 ? at.y - bar.top - EDGE / 2 : at.y > bar.bottom - EDGE / 2 ? at.y - bar.bottom + EDGE / 2 : 0;
+        if (go) {
+          side.scrollTop += Math.max(-EDGE, Math.min(EDGE, go)) / 6;
+          place();
+        }
+      }
       const el = scroller.current;
       if (!el) return end();
       const box = el.getBoundingClientRect();
@@ -420,10 +434,10 @@ export function TrackList({ view, artist, onView, covered }: { view: string; art
     if (!s.shuffle) send({ cmd: "shuffle" });
     play(ok[Math.floor(Math.random() * ok.length)], rows);
   };
-  const title = artist !== undefined ? artist : isLibrary ? "Todas as músicas" : favorites ? "Favoritas" : playlist?.name ?? "";
+  const title = artist !== undefined ? artist : isLibrary ? "Todas as músicas" : favorites ? "Favoritas" : auto?.name ?? playlist?.name ?? "";
   const playingHere = here && s.playing;
   return (
-    <main className="panel main" data-stuck={stuck || undefined} inert={covered}>
+    <main className="panel main" data-auto={auto?.kind} data-stuck={stuck || undefined} inert={covered}>
       <div className="top-band" />
       <div className="scroll" ref={scroller} tabIndex={0} role="grid" aria-label={title} aria-rowcount={rows.length}
         aria-multiselectable onKeyDown={keys} onScroll={(e) => setStuck(e.currentTarget.scrollTop >= offset - 1)}>
@@ -432,8 +446,9 @@ export function TrackList({ view, artist, onView, covered }: { view: string; art
           <header className="cover" data-artist={artist !== undefined || undefined}>
             {artist !== undefined && <Art track={(all.find((l) => l.t.cover) ?? all[0])?.t} big />}
             <div>
-              <span className="kind">{artist !== undefined ? "Artista" : isLibrary ? "Biblioteca" : "Playlist"}</span>
+              <span className="kind">{artist !== undefined ? "Artista" : isLibrary ? "Biblioteca" : auto ? "Lista automática" : "Playlist"}</span>
               <h1 title={title}>{title}</h1>
+              {auto && <p className="rule">{auto.rule}</p>}
               <p>{plural(all.length)}{total > 0 && ` · ${fmt(total)}`}</p>
             </div>
           </header>
@@ -449,6 +464,8 @@ export function TrackList({ view, artist, onView, covered }: { view: string; art
               <button className="icon" title="Tocar em ordem aleatória" disabled={!rows.length} onClick={shuffleAll}><Shuffle size={20} /></button>
             ) : isLibrary ? (
               <button className="icon" title="Procurar músicas novas na pasta (F5)" onClick={() => void rescan()}><RefreshCw size={18} /></button>
+            ) : auto ? all.length > 0 && (
+              <button className="soft" onClick={() => askNewList(idsOf(all), onView, savedName(auto.name))}><ListPlus size={17} /> Salvar como playlist</button>
             ) : playlist && (
               <button className="icon" title="Mais opções" aria-haspopup onClick={(e) => {
                 const r = e.currentTarget.getBoundingClientRect();
@@ -481,7 +498,8 @@ export function TrackList({ view, artist, onView, covered }: { view: string; art
             {column("title", "Título", "título")}
             {column("artist", "Artista", "artista")}
             <span />
-            {column("duration", <Clock3 size={15} aria-label="Duração" />, "duração")}
+            {made?.notes ? <span className="duration">{auto!.kind === "top" ? `${DAYS} dias` : "Última vez"}</span>
+              : column("duration", <Clock3 size={15} aria-label="Duração" />, "duração")}
           </div>
         </div>
         <div className="rows" ref={body} data-moving={moving || settling ? "" : undefined} style={{ height: rows.length * ROW }}>
@@ -492,13 +510,14 @@ export function TrackList({ view, artist, onView, covered }: { view: string; art
             const current = line.t.id === s.id;
             return (
               <Row key={line.key} line={line} index={v.index} top={top} selected={sel.keys.has(line.key)}
-                current={current} playing={current && s.playing} fav={favs.has(line.t.id)} {...stable} />
+                current={current} playing={current && s.playing} fav={favs.has(line.t.id)} note={made?.notes?.get(line.t.id)} {...stable} />
             );
           })}
         </div>
-        {lib.ready && !rows.length && (
+        {lib.ready && !rows.length && (!auto || made) && (
           <div className="empty">
             {query ? <p>Nada encontrado para “{query}”.</p>
+              : auto ? <p>{emptyText(auto.kind)}</p>
               : artist !== undefined ? <p>Nenhuma música deste artista.</p>
               : !isLibrary ? (
                 <>

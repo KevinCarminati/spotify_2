@@ -41,7 +41,7 @@ type Command =
   | { cmd: "toggle" | "next" | "prev" | "mute" | "shuffle" | "repeat" };
 
 /** Valor observável mínimo: só quem usa `useValue(x)` redesenha quando `x` muda. */
-function value<T>(initial: T) {
+export function value<T>(initial: T) {
   let current = initial;
   const subs = new Set<() => void>();
   return {
@@ -226,9 +226,9 @@ export async function deleteList(list: string) {
   const name = listName(list);
   if (await attempt(save({ op: "delete", list }))) notify(`Playlist “${name}” excluída. Os arquivos continuam no PC.`, true);
 }
-export function askNewList(tracks: string[] = [], then?: (id: string) => void) {
+export function askNewList(tracks: string[] = [], then?: (id: string) => void, name = "") {
   ask.set({
-    title: "Nova playlist", label: "Nome", value: "", action: "Criar",
+    title: "Nova playlist", label: "Nome", value: name, action: "Criar",
     done: async (name) => {
       try {
         const r = await save({ op: "create", name, tracks });

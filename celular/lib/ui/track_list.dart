@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../app.dart';
+import '../core/autos.dart';
 import '../core/models.dart';
+import '../core/month.dart';
 import '../core/text.dart';
 import 'edit_lists.dart';
 import 'nav.dart';
@@ -17,15 +19,16 @@ const _sortNames = {
   _Sort.reversed: 'Invertida',
 };
 
-/// Uma lista de músicas: playlist, favoritas, a biblioteca inteira ou a página de um artista.
+/// Uma lista de músicas: playlist, favoritas, lista automática, a biblioteca inteira ou a página de um artista.
 class TrackListScreen extends StatefulWidget {
   final String id; // ID da playlist, "biblioteca" ou "artista:nome"
   final String title;
   final bool favorites;
   final bool library;
   final String? artist;
+  final AutoKind? auto;
   const TrackListScreen(
-      {super.key, required this.id, required this.title, this.favorites = false, this.library = false, this.artist});
+      {super.key, required this.id, required this.title, this.favorites = false, this.library = false, this.artist, this.auto});
 
   @override
   State<TrackListScreen> createState() => _TrackListScreenState();
@@ -39,6 +42,8 @@ class _TrackListScreenState extends State<TrackListScreen> {
 
   List<String> get _ids => widget.library
       ? repo.library
+      : widget.auto != null
+      ? repo.autos.ids[widget.auto]!
       : widget.artist != null
           ? repo.songsOf(widget.artist!)
           : repo.playlist(widget.id)?.tracks ?? const [];
@@ -102,6 +107,13 @@ class _TrackListScreenState extends State<TrackListScreen> {
     }
   }
 
+  /// Vira uma playlist comum, que não muda mais sozinha.
+  Future<void> _save(List<Track> all) async {
+    final now = DateTime.now();
+    await newPlaylist(context,
+        ids: [for (final t in all) t.id], initial: '${widget.title} (${monthNames[now.month - 1].substring(0, 3)}. de ${now.year})');
+  }
+
   Future<void> _doneMoving() async {
     final ids = _moving!;
     final now = repo.playlist(widget.id)?.tracks ?? const [];
@@ -126,7 +138,7 @@ class _TrackListScreenState extends State<TrackListScreen> {
           final words = fold(_filter).split(' ').where((w) => w.isNotEmpty).toList();
           final sorted = _sorted(all);
           final shown = [for (final t in sorted) if (words.every(fold('${t.title} ${t.artist}').contains)) t];
-          final playlist = widget.library || widget.artist != null ? null : repo.playlist(widget.id);
+          final playlist = widget.library || widget.artist != null || widget.auto != null ? null : repo.playlist(widget.id);
           return Scaffold(
             body: CustomScrollView(slivers: [
               SliverAppBar(
@@ -166,6 +178,7 @@ class _TrackListScreenState extends State<TrackListScreen> {
                     track: shown[i],
                     words: words,
                     inList: playlist?.id,
+                    note: repo.autos.notes[widget.auto]?[shown[i].id],
                     // escolhida pela busca, a fila segue com a lista inteira
                     onTap: () => player.playList(sorted, sorted.indexOf(shown[i]), source: playlist?.label ?? widget.title),
                   ),
@@ -177,6 +190,8 @@ class _TrackListScreenState extends State<TrackListScreen> {
                       child: Text(
                           words.isNotEmpty
                               ? 'Nada encontrado para “$_filter”.'
+                              : widget.auto != null
+                                  ? repo.autos.empty(widget.auto!)
                               : widget.favorites
                                   ? 'Toque no coração de uma música para ela aparecer aqui.'
                                   : 'Nenhuma música aqui.',
@@ -206,11 +221,12 @@ class _TrackListScreenState extends State<TrackListScreen> {
               size: widget.artist != null ? 104 : 88,
               favorites: widget.favorites,
               library: widget.library,
+              auto: widget.auto,
               round: widget.artist != null),
           const SizedBox(width: 16),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(widget.artist != null ? 'Artista' : widget.library ? 'Biblioteca' : 'Playlist',
+              Text(widget.artist != null ? 'Artista' : widget.library ? 'Biblioteca' : widget.auto != null ? 'Lista automática' : 'Playlist',
                   style: const TextStyle(color: C.sub, fontSize: 13)),
               Text(title,
                   maxLines: 2,
@@ -223,6 +239,11 @@ class _TrackListScreenState extends State<TrackListScreen> {
           ),
         ]),
       ),
+      if (widget.auto != null)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+          child: Text(widget.auto!.rule, style: const TextStyle(color: C.sub, height: 1.4)),
+        ),
       if (widget.artist != null) _Partners(tracks: all, me: widget.artist!),
       if (_moving != null)
         const Padding(
@@ -253,6 +274,12 @@ class _TrackListScreenState extends State<TrackListScreen> {
               onPressed: () => playAll(context, shown, source: title, shuffled: true),
             ),
             const Spacer(),
+            if (widget.auto != null)
+              if (all.isNotEmpty)
+                Pill('Salvar como playlist', onTap: () => _save(all))
+              else
+                const SizedBox.shrink()
+            else
             Pill(_sort == _Sort.list ? 'Ordenar' : _sortNames[_sort]!, on: _sort != _Sort.list, onTap: () async {
               final v = await choose(context, 'Ordenar por', [for (final e in _sortNames.entries) (e.key, e.value)], _sort);
               if (v != null && mounted) setState(() => _sort = v);

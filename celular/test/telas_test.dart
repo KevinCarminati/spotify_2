@@ -249,6 +249,9 @@ void main() {
     expect(find.text('Letra trocada'), findsOneWidget);
     await tap(find.byTooltip('Opções da letra'));
     await tap(find.text('Voltar à letra do PC'));
+    for (var i = 0; i < 40 && find.text('Letra trocada').evaluate().isNotEmpty; i++) {
+      await wait(50); // com o computador ocupado, apagar o arquivo demora
+    }
     expect(find.text('Letra trocada'), findsNothing);
     await player.skipToNext(); // t2: a tela acompanha a música
     await player.skipToNext(); // t6: sem letra
@@ -364,6 +367,24 @@ void main() {
     await back();
     await repo.deletePlaylist(made.id);
     await wait(3500);
+    // listas automáticas
+    await tap(find.text('Biblioteca'));
+    await shot('36-automaticas');
+    expect(find.text('Automáticas'), findsOneWidget);
+    await tap(find.text('Mais ouvidas'));
+    await wait(700);
+    await shot('37-mais-ouvidas');
+    expect(find.textContaining(' vezes'), findsWidgets);
+    await tap(find.text('Salvar como playlist'));
+    expect(find.textContaining('Mais ouvidas ('), findsOneWidget);
+    await tap(find.text('Cancelar'));
+    await back();
+    await tap(find.text('Esquecidas'));
+    await wait(700);
+    await shot('38-esquecidas');
+    expect(find.textContaining('Nada esquecido por enquanto'), findsOneWidget);
+    await back();
+    await tap(find.text('Início'));
     // sincronizar: sem parear, pede o QR code
     await tap(find.byTooltip('Sincronizar').hitTestable());
     await shot('24-conectar');
@@ -428,5 +449,5 @@ void main() {
     await tester.drag(find.byType(Scrollable).last, const Offset(0, -1500));
     await shot('23-configuracoes-fim');
     await tester.pumpWidget(const SizedBox());
-  }, timeout: const Timeout(Duration(seconds: 100)));
+  }, timeout: const Timeout(Duration(minutes: 4)));
 }

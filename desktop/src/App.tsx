@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import { tone } from "./Art";
+import { autoOf, useAutos } from "./autos";
 import { NowPlaying } from "./NowPlaying";
 import { PlayerBar } from "./PlayerBar";
 import { Search } from "./Search";
@@ -124,8 +125,9 @@ export function App() {
     addEventListener("keydown", find);
     return () => removeEventListener("keydown", find);
   }, []);
-  const view = !lib.ready || saved === FAVORITES || lib.playlists.some((p) => p.id === saved) ? saved : "biblioteca";
+  const view = !lib.ready || saved === FAVORITES || autoOf(saved) || lib.playlists.some((p) => p.id === saved) ? saved : "biblioteca";
   useTint();
+  useAutos();
   useShortcuts();
   return (
     <div className="app" data-editing={edited ? "" : undefined} data-small={small || undefined} data-panel={panel || lyrics === "side" || undefined} data-lyrics={lyrics ?? undefined}

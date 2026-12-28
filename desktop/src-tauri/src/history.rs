@@ -83,6 +83,25 @@ pub struct Span {
     oldest: Option<f64>,
 }
 
+/// Quanto cada música já tocou, para as listas automáticas.
+#[derive(Debug, Serialize)]
+pub struct Stat {
+    track: String,
+    title: String,
+    artist: String,
+    /// vezes e segundos desde a data pedida
+    recent: i64,
+    secs: f64,
+    /// vezes no histórico inteiro, e quando foi a última
+    total: i64,
+    last: f64,
+}
+#[derive(Debug, Serialize)]
+pub struct Stats {
+    songs: Vec<Stat>,
+    oldest: Option<f64>,
+}
+
 /// O que o PC responde ao celular.
 #[derive(Debug, Default, Serialize)]
 pub struct Trade {
@@ -164,6 +183,23 @@ impl Db {
         let new = st.query_map([from, to], |r| r.get(0)).map_err(text)?.collect::<Result<_, _>>().map_err(text)?;
         let oldest = self.con.query_row("SELECT MIN(at) FROM plays", [], |r| r.get(0)).map_err(text)?;
         Ok(Span { plays, new, oldest })
+    }
+
+    pub fn stats(&self, since: f64) -> Res<Stats> {
+        // com MAX(at), o SQLite pega o título e o artista da vez mais recente
+        let mut st = self
+            .con
+            .prepare_cached(
+                "SELECT track_id, title, artist, SUM(at >= ?1), SUM(CASE WHEN at >= ?1 THEN secs ELSE 0.0 END), COUNT(*), MAX(at) \
+                 FROM plays GROUP BY track_id",
+            )
+            .map_err(text)?;
+        let get = |r: &rusqlite::Row| {
+            Ok(Stat { track: r.get(0)?, title: r.get(1)?, artist: r.get(2)?, recent: r.get(3)?, secs: r.get(4)?, total: r.get(5)?, last: r.get(6)? })
+        };
+        let songs = st.query_map([since], get).map_err(text)?.collect::<Result<_, _>>().map_err(text)?;
+        let oldest = self.con.query_row("SELECT MIN(at) FROM plays", [], |r| r.get(0)).map_err(text)?;
+        Ok(Stats { songs, oldest })
     }
 
     /// Recebe o que o celular ouviu e devolve o que ele ainda não tem, depois de `since`.
@@ -257,6 +293,10 @@ mod tests {
         let s = d.span(100.0, 200.0, 300.0).unwrap();
         assert_eq!(s.plays.iter().map(|p| p.at).collect::<Vec<_>>(), [150.0, 250.0, 260.0], "a que ainda toca também aparece");
         assert_eq!((s.new, s.oldest), (vec![format!("{:016x}", 2)], Some(50.0)));
+        let s = d.stats(200.0).unwrap();
+        let one = s.songs.iter().find(|x| x.title == "M1").unwrap();
+        assert_eq!((one.recent, one.secs, one.total, one.last), (1, 40.0, 3, 250.0));
+        assert_eq!((s.songs.len(), s.oldest), (3, Some(50.0)));
     }
 
     #[test]

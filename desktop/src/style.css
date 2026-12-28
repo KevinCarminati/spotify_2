@@ -502,3 +502,17 @@ dialog.pair .note { margin-right: auto; align-self: center; color: var(--soft); 
   .sound-top, .sound-facts { grid-template-columns: minmax(0, 1fr); gap: 24px; }
   .sound-hero { padding: 22px; }
 }
+
+/* ---------------------------------------------------------------- listas automáticas */
+.sidebar .caption { padding: 14px 10px 6px; color: var(--soft); font-size: 12.5px; font-weight: 600; }
+.app[data-small] .caption { height: 1px; margin: 8px 6px; padding: 0; overflow: hidden; background: var(--line); }
+.tile:is(.auto-top, .auto-new, .auto-old) { color: #fff; }
+.tile.auto-top { background: #8a3a1f; }
+.tile.auto-new { background: #1f5a4d; }
+.tile.auto-old { background: #4a3a86; }
+.main[data-auto="top"]::before { background: #8a3a1f; }
+.main[data-auto="new"]::before { background: #1f5a4d; }
+.main[data-auto="old"]::before { background: #4a3a86; }
+.main[data-auto]::before { opacity: 0.7; }
+.main:is([data-auto="top"], [data-auto="old"]) :is(.columns, .row) { grid-template-columns: 44px minmax(0, 5fr) minmax(0, 3fr) 28px 92px; }
+.cover .rule { max-width: 62ch; margin-bottom: 4px; color: #d8d8d8; }
