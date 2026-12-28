@@ -1,11 +1,12 @@
 import { AudioLines, Disc3, FilePlus2, Flame, Heart, History, Library, PanelLeft, Pencil, Play, Plus, Search, Settings, Smartphone, Sparkles, Trash2, WandSparkles } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
+import { searchNote } from "./Albums";
 import { Art } from "./Art";
 import { autos, KINDS } from "./autos";
 import type { Item } from "./Menu";
 import { SyncButton } from "./Phone";
 import {
-  addFiles, askNewList, askRename, deleteList, drag, FAVORITES, library, menu, phoneOrder, plural, send, state, usePhoneOrder, useValue, type Playlist,
+  addFiles, albumSearch, askNewList, askRename, deleteList, drag, FAVORITES, library, menu, phoneOrder, plural, send, state, usePhoneOrder, useValue, type Playlist,
 } from "./store";
 
 export type Page = "search" | "albums" | "sound" | "organize" | "settings";
@@ -32,6 +33,7 @@ export function Sidebar({ view, onView, small, onSmall, page, onPage }: Props) {
   const s = useValue(state);
   const over = useValue(drag)?.over;
   const auto = useValue(autos);
+  const finding = searchNote(useValue(albumSearch));
   const row = (id: string, name: string, count: number, art: ReactNode, p?: Playlist) => (
     <li key={id}>
       <button className="list" aria-current={view === id && !page ? "page" : undefined} title={small ? name : undefined}
@@ -59,7 +61,7 @@ export function Sidebar({ view, onView, small, onSmall, page, onPage }: Props) {
         <Search size={20} /><span>Buscar</span>
       </button>
       <button className="gear find" aria-current={page === "albums" ? "page" : undefined} title={small ? "Álbuns" : undefined} onClick={() => onPage("albums")}>
-        <Disc3 size={20} /><span>Álbuns</span>
+        <Disc3 size={20} /><span>Álbuns{finding && <small>{finding}</small>}</span>
       </button>
       <button className="gear find" aria-current={page === "sound" ? "page" : undefined} title={small ? "Seu som" : undefined} onClick={() => onPage("sound")}>
         <AudioLines size={20} /><span>Seu som</span>

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
-import { Albums, EditAlbum, Loose, useAlbums } from "./Albums";
+import { Albums, EditAlbum, FindAlbums, Loose, useAlbums } from "./Albums";
 import { tone } from "./Art";
 import { autoOf, useAutos } from "./autos";
 import { NowPlaying } from "./NowPlaying";
@@ -147,7 +147,7 @@ export function App() {
       {above.map((o, i) => {
         const under = behind || i < above.length - 1;
         const key = `${i} ${overKey(o)}`;
-        return "loose" in o ? <Loose key={key} covered={under} /> : <TrackList key={key} {...o} view={overKey(o)} onView={go} covered={under} />;
+        return "loose" in o ? <Loose key={key} covered={under} /> : "find" in o ? <FindAlbums key={key} covered={under} /> : <TrackList key={key} {...o} view={overKey(o)} onView={go} covered={under} />;
       })}
       {panel && lyrics !== "side" && <NowPlaying />}
       {lyrics && <LyricsPanel place={lyrics} />}

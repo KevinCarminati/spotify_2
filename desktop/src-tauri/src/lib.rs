@@ -3,6 +3,8 @@ mod albums;
 mod artwork;
 mod covers;
 mod db;
+mod finder;
+mod web;
 mod editor;
 #[cfg(feature = "inspecao")]
 mod inspecao;
@@ -55,6 +57,9 @@ struct Core {
     lib: Lib,
     tx: Mutex<Sender<Cmd>>,
     jobs: Mutex<Sender<Task>>,
+    /// busca de álbuns na internet: andamento e o que falta conferir
+    finder: Mutex<finder::State>,
+    finder_stop: AtomicBool,
     /// acorda a medição de volume
     measure: Mutex<Sender<()>>,
     prefs: RwLock<Prefs>,
@@ -191,9 +196,168 @@ fn album_art_drop(core: tauri::State<Core>) {
 }
 
 fn clean_art(core: &Core) {
-    if let Ok(used) = with_db(core, |db| db.arts()) {
+    if let Ok(mut used) = with_db(core, |db| db.arts()) {
+        used.extend(core.finder.lock().unwrap().arts().cloned()); // as que esperam a conferência
         artwork::clean(&core.dir.join("capas"), &core.dir.join("miniaturas"), &used);
     }
+}
+
+// ---------------------------------------------------------------- busca de álbuns na internet
+fn read_finder(dir: &std::path::Path) -> finder::State {
+    let mut s: finder::State = std::fs::read(dir.join("albuns_achados.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    if s.active() {
+        s.ended = true; // o app fechou no meio: o que já foi achado espera a conferência
+    }
+    s
+}
+
+/// Muda o andamento, guarda e avisa a tela.
+fn finder_step(app: &AppHandle, change: &mut dyn FnMut(&mut finder::State)) {
+    let core = app.state::<Core>();
+    let now = {
+        let mut s = core.finder.lock().unwrap();
+        change(&mut s);
+        s.clone()
+    };
+    if let Err(e) = save_json(&core.dir.join("albuns_achados.json"), &now) {
+        eprintln!("busca de álbuns: {e}");
+    }
+    if !core.asleep.load(Ordering::Relaxed) {
+        let _ = app.emit("album-search", ());
+    }
+}
+
+struct Finding(AppHandle);
+impl finder::Job for Finding {
+    fn stopped(&self) -> bool {
+        self.0.state::<Core>().finder_stop.load(Ordering::Relaxed)
+    }
+    fn accept(&self, image: &[u8]) -> Option<String> {
+        artwork::accept(&self.0.state::<Core>().dir.join("capas"), image).map(|a| a.art).ok()
+    }
+    fn step(&self, change: &mut dyn FnMut(&mut finder::State)) {
+        finder_step(&self.0, change);
+    }
+    fn wait(&self, time: Duration) {
+        #[cfg(feature = "inspecao")]
+        let time = if std::env::var_os("ALBUNS_FALSOS").is_some() { Duration::from_millis(300) } else { time };
+        let end = Instant::now() + time;
+        while !self.stopped() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+fn web() -> Box<dyn web::Web> {
+    #[cfg(feature = "inspecao")]
+    if let Some(f) = std::env::var_os("ALBUNS_FALSOS") {
+        return Box::new(web::Canned(serde_json::from_slice(&std::fs::read(f).unwrap()).unwrap()));
+    }
+    Box::new(web::Net)
+}
+
+/// Músicas que dá para procurar: sem álbum, e com título e artista.
+fn searchable(core: &Core) -> Res<Vec<Track>> {
+    with_db(core, |db| {
+        let free = db.album_free()?;
+        let lib = core.lib.read().unwrap();
+        let mut seen = HashSet::new();
+        let all = lib.order.iter().chain(lib.playlists.iter().flat_map(|p| &p.tracks)).filter(|id| seen.insert(*id));
+        let songs = all.filter_map(|id| lib.tracks.get(id)).filter(|t| free(&t.id) && t.tags.is_none() && !t.title.is_empty() && !t.artist.is_empty());
+        Ok(songs.cloned().collect())
+    })
+}
+
+#[derive(Serialize)]
+struct SearchView {
+    #[serde(flatten)]
+    state: finder::State,
+    /// quantas nunca foram procuradas, e quantas já foram, sem resultado
+    fresh: usize,
+    again: usize,
+}
+
+#[tauri::command(async)]
+fn album_search(core: tauri::State<Core>) -> Res<SearchView> {
+    let songs = searchable(&core)?;
+    let state = core.finder.lock().unwrap().clone();
+    let again = songs.iter().filter(|t| state.missed.contains(&t.id)).count();
+    Ok(SearchView { fresh: songs.len() - again, again, state })
+}
+
+/// Só quando o usuário clica. Primeiro as que nunca foram procuradas; sem nenhuma, todas de novo.
+#[tauri::command(async)]
+fn album_search_start(app: AppHandle, core: tauri::State<Core>) -> Res<()> {
+    let mut songs = searchable(&core)?;
+    if songs.is_empty() {
+        return Err("todas as músicas já têm álbum".into());
+    }
+    {
+        let mut s = core.finder.lock().unwrap();
+        if s.active() {
+            return Err(if s.ended { "confira primeiro o que já foi achado" } else { "a busca já está em andamento" }.into());
+        }
+        if songs.iter().any(|t| !s.missed.contains(&t.id)) {
+            songs.retain(|t| !s.missed.contains(&t.id));
+        } else {
+            s.missed.clear();
+        }
+        s.total = songs.len();
+        core.finder_stop.store(false, Ordering::Relaxed);
+    }
+    finder_step(&app, &mut |_| {});
+    std::thread::Builder::new()
+        .name("albuns".into())
+        .spawn(move || finder::run(songs, &*web(), &Finding(app)))
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn album_search_stop(core: tauri::State<Core>) {
+    core.finder_stop.store(true, Ordering::Relaxed);
+}
+
+/// Guarda os álbuns marcados e as escolhas (música → álbum). O resto conta como procurado.
+#[tauri::command(async)]
+fn album_search_save(app: AppHandle, core: tauri::State<Core>, keep: HashSet<String>, picks: HashMap<String, String>) -> Res<usize> {
+    let s = core.finder.lock().unwrap().clone();
+    if !s.active() || !s.ended {
+        return Err("a busca ainda não terminou".into());
+    }
+    let mut all: Vec<finder::Found> = s.found.iter().filter(|f| keep.contains(&f.group)).cloned().collect();
+    for a in &s.asks {
+        all.extend(a.options.iter().filter(|o| picks.get(&a.id) == Some(&o.group)).cloned());
+    }
+    let count = with_db(&core, |db| db.album_add(&all))?;
+    let saved: HashSet<&String> = all.iter().flat_map(|f| f.songs.iter().map(|x| &x.id)).collect();
+    let refused: Vec<String> = s.found.iter().flat_map(|f| f.songs.iter().map(|x| &x.id)).chain(s.asks.iter().map(|a| &a.id)).filter(|id| !saved.contains(id)).cloned().collect();
+    finder_step(&app, &mut |s| {
+        s.missed.extend(refused.iter().cloned());
+        s.close();
+    });
+    clean_art(&core);
+    reload(&app)?;
+    Ok(count)
+}
+
+/// Descarta o que foi achado, sem guardar nada.
+#[tauri::command(async)]
+fn album_search_drop(app: AppHandle, core: tauri::State<Core>) -> Res<()> {
+    if !core.finder.lock().unwrap().ended {
+        return Err("a busca ainda não terminou".into());
+    }
+    finder_step(&app, &mut |s| s.close());
+    clean_art(&core);
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn album_forget(app: AppHandle, core: tauri::State<Core>) -> Res<()> {
+    with_db(&core, |db| db.album_forget())?;
+    finder_step(&app, &mut |s| s.missed.clear());
+    clean_art(&core);
+    reload(&app)
 }
 
 /// Histórico de um mês e do anterior, para "Seu som".
@@ -1248,6 +1412,7 @@ fn set_asleep(window: &WebviewWindow, asleep: bool) {
         if core.stale.swap(false, Ordering::Relaxed) {
             let _ = window.emit("library", snapshot(&core));
         }
+        let _ = window.emit("album-search", ());
         core.send(Cmd::Sync);
     }
 }
@@ -1367,6 +1532,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         lib: lib.clone(),
         tx: Mutex::new(tx.clone()),
         jobs: Mutex::new(jobs.clone()),
+        finder: Mutex::new(read_finder(&dir)),
+        finder_stop: AtomicBool::new(false),
         measure: Mutex::new(measure),
         stale: AtomicBool::new(false),
         prefs: RwLock::new(prefs),
@@ -1468,6 +1635,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load, player, heard, heard_stats, cover_color, read_only, edit, undo, rescan, add_files, prefs, set_prefs, level_progress,
             albums, album_set, album_remove, album_art_pick, album_art_test, album_art_drop,
+            album_search, album_search_start, album_search_stop, album_search_save, album_search_drop, album_forget,
             lyrics_of, lyrics_search, lyrics_use, lyrics_write, lyrics_pick, fullscreen,
             editor_open, editor_text, editor_paste, editor_save, editor_export, editor_dirty, quit,
             settings, folder_add, folder_remove, folder_sub, open_backups,

@@ -1,8 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen, FolderPlus, QrCode, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
+import { askForget, FindButton, searchNote, useLoose } from "./Albums";
 import { usePhoneSettings } from "./Phone";
-import { attempt, library, notify, plural, prefs, rescan, setPrefs, useValue, type Prefs } from "./store";
+import { albums, albumSearch, attempt, library, notify, plural, prefs, rescan, setPrefs, useValue, type Prefs } from "./store";
 
 type Info = {
   folders: { path: string; name: string; count: number; exists: boolean }[];
@@ -61,6 +62,23 @@ function Leveling() {
     </>}>
       <button className="switch" role="switch" aria-checked={on} aria-label="Nivelar o volume" onClick={() => void setPrefs({ level: !on })} />
     </Line>
+  );
+}
+
+function AlbumSettings() {
+  const s = useValue(albumSearch);
+  const loose = useLoose().length;
+  const found = useValue(albums)?.some((a) => a.web);
+  return (
+    <section aria-labelledby="s-albuns">
+      <h2 id="s-albuns">Álbuns</h2>
+      <Line title="Procurar os álbuns" note={searchNote(s) || `${plural(loose)} sem álbum. Só o título e o artista são enviados ao MusicBrainz.`}>
+        <FindButton className="soft">Procurar</FindButton>
+      </Line>
+      <Line title="Esquecer os álbuns achados" note={found ? "Apaga do Gambify os álbuns e as capas que vieram da internet. O que você definiu à mão continua." : "Não há álbuns vindos da internet."}>
+        <button className="soft" disabled={!found} onClick={askForget}>Esquecer</button>
+      </Line>
+    </section>
   );
 }
 
@@ -127,6 +145,7 @@ export function Settings({ covered }: { covered: boolean }) {
           <h2 id="s-reproducao">Reprodução</h2>
           <Leveling />
         </section>
+        <AlbumSettings />
         <section aria-labelledby="s-letras">
           <h2 id="s-letras">Letras</h2>
           <Line title="Busca online" note={mode[2]}>

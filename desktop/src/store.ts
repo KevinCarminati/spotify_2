@@ -26,6 +26,8 @@ export type Album = {
   artist: string;
   year: number | null;
   hand: boolean;
+  /** tem algo que veio da internet */
+  web: boolean;
   art: string | null;
   songs: { id: string; n: number | null }[];
 };
@@ -116,14 +118,29 @@ export const syncing = value<"wait" | "late" | "done" | null>(null);
 export const searching = value({ text: "", focus: 0 });
 /** null: ainda não lidos */
 export const albums = value<Album[] | null>(null);
+type Found = { group: string; name: string; artist: string; year: number | null; single: boolean; art: string | null; songs: { id: string; n: number | null }[] };
+export type AlbumSearch = {
+  done: number;
+  /** 0: nenhuma busca em andamento nem esperando a conferência */
+  total: number;
+  ended: boolean;
+  error: string | null;
+  found: Found[];
+  asks: { id: string; options: Found[] }[];
+  /** quantas nunca foram procuradas, e quantas já foram, sem resultado */
+  fresh: number;
+  again: number;
+};
+export const albumSearch = value<AlbumSearch | null>(null);
+export const readSearch = () => invoke<AlbumSearch>("album_search").then((s) => albumSearch.set(s), () => {});
 /** aumenta quando os álbuns precisam ser lidos de novo */
 export const albumsAgain = value(0);
 /** janela "Definir álbum" ou "Corrigir álbum" */
 export const defining = value<{ tracks: Track[] } | { album: Album } | null>(null);
 /** páginas abertas uma por cima da outra (artista, álbum, "Sem álbum"); por baixo fica a tela de onde se veio, como estava */
-export type Over = { artist: string } | { album: string } | { loose: true };
+export type Over = { artist: string } | { album: string } | { loose: true } | { find: true };
 export const over = value<Over[]>([]);
-export const overKey = (o: Over) => ("artist" in o ? `artista:${plain(o.artist)}` : "album" in o ? `album:${o.album}` : "sem-album");
+export const overKey = (o: Over) => ("artist" in o ? `artista:${plain(o.artist)}` : "album" in o ? `album:${o.album}` : "loose" in o ? "sem-album" : "procurar");
 export function showOver(o: Over) {
   if (lyricsAt.get() === "center" || lyricsAt.get() === "full") showLyrics(null); // a letra está por cima
   const now = over.get();
@@ -323,6 +340,7 @@ export async function start() {
     }),
     listen<Playlist[]>("playlists", (e) => library.set({ ...library.get(), playlists: e.payload })),
     listen<string>("lyrics", () => lyricsVersion.set(lyricsVersion.get() + 1)),
+    listen("album-search", () => void readSearch()),
     listen("albums", () => albumsAgain.set(albumsAgain.get() + 1)),
     listen<string>("error", (e) => notify(e.payload)),
     listen<[string, number, boolean][]>("info", (e) => {

@@ -1,12 +1,12 @@
 // Álbuns: os definidos à mão e os que já estão escritos nos arquivos. Quem junta tudo é o Rust (albums.rs).
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowLeft, Pencil, Search, X } from "lucide-react";
+import { ArrowLeft, Globe, Pencil, Search, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Art, type Pic } from "./Art";
 import { artistsOf, everySong } from "./Artists";
 import {
-  albums, albumsAgain, attempt, capital, closeOver, defining, fmt, library, menu, notify, over, plain, plural, send, showOver, state, useValue, type Album, type Track,
+  albums, albumSearch, albumsAgain, ask, attempt, capital, closeOver, defining, fmt, library, menu, notify, over, plain, plural, readSearch, send, showOver, state, useValue, type Album, type AlbumSearch, type Track,
 } from "./store";
 import { songMenu } from "./songMenu";
 
@@ -20,6 +20,7 @@ export function useAlbums() {
     if (!lib.ready) return;
     let live = true;
     invoke<Album[]>("albums").then((a) => live && albums.set(a), () => {});
+    void readSearch();
     return () => void (live = false);
   }, [lib.tracks, lib.order, lib.playlists, again]);
 }
@@ -97,8 +98,8 @@ export function Albums({ covered }: { covered: boolean }) {
           <h2>Nenhum álbum ainda</h2>
           {loose.length > 0 ? <>
             <p>As suas músicas não têm o nome do álbum gravado no arquivo.</p>
-            <p>Você pode definir os álbuns à mão. Fica tudo guardado no Gambify, e os arquivos não mudam.</p>
-            <button className="solid" onClick={() => showOver({ loose: true })}>Definir à mão</button>
+            <p>O Gambify pode procurar pelo título e pelo artista, ou você define à mão. Nos dois casos, os arquivos não mudam.</p>
+            <div><FindButton className="solid">Procurar na internet</FindButton><button className="soft" onClick={() => showOver({ loose: true })}><Pencil size={16} /> Definir à mão</button></div>
           </> : <p>Os álbuns aparecem aqui quando houver músicas na biblioteca.</p>}
         </div>
       </> : <>
@@ -114,13 +115,136 @@ export function Albums({ covered }: { covered: boolean }) {
         {one.length > 0 && <><h2>Com uma música só</h2><AlbumGrid items={one} /></>}
         {loose.length > 0 && (
           <div className="loose-note">
-            <div><strong>{plural(loose.length)} sem álbum</strong><p>Defina à mão as que você quiser.</p></div>
+            <div><strong>{plural(loose.length)} sem álbum</strong><p>Procure na internet ou defina à mão.</p></div>
             <button className="soft" onClick={() => showOver({ loose: true })}>Ver e definir</button>
+            <FindButton className="soft">Procurar</FindButton>
           </div>
         )}
       </>)}
     </main>
   );
+}
+
+/** Abre a tela da busca; o texto diz em que pé ela está. */
+export function FindButton({ className, children }: { className: string; children: string }) {
+  const s = useValue(albumSearch);
+  return <button className={className} onClick={() => showOver({ find: true })}><Globe size={16} /> {!s?.total ? children : s.ended ? "Conferir os achados" : "Ver o andamento"}</button>;
+}
+/** Uma linha sobre a busca, para a barra lateral. */
+export function searchNote(s: AlbumSearch | null) {
+  return !s?.total ? "" : s.ended ? "Falta conferir" : `Procurando: ${s.done} de ${s.total}`;
+}
+
+/** Procurar os álbuns na internet: explicar, acompanhar e conferir. */
+export function FindAlbums({ covered }: { covered: boolean }) {
+  const s = useValue(albumSearch);
+  const tracks = useValue(library).tracks;
+  const [off, setOff] = useState<Set<string>>(new Set());
+  const [picks, setPicks] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  useEffect(() => void readSearch(), []);
+  const run = async (f: () => Promise<unknown>) => {
+    if (busy) return;
+    setBusy(true);
+    await attempt(f());
+    await readSearch();
+    setBusy(false);
+  };
+  const names = (songs: { id: string }[]) => songs.map((x) => tracks.get(x.id)?.title).filter(Boolean).join(", ");
+  const kept = s?.found.filter((f) => !off.has(f.group)) ?? [];
+  const count = kept.reduce((n, f) => n + f.songs.length, 0) + Object.keys(picks).length;
+  const save = () => run(async () => {
+    const n = await invoke<number>("album_search_save", { keep: kept.map((f) => f.group), picks });
+    albums.set(await invoke<Album[]>("albums"));
+    closeOver();
+    notify(`${plural(n)} ${n === 1 ? "ganhou" : "ganharam"} álbum.`);
+  });
+  const title = !s?.total ? "Procurar os álbuns" : s.ended ? "Confira os álbuns" : "Procurando os álbuns";
+  return (
+    <main className="panel find-albums" inert={covered}>
+      <div className="find-body">
+        <header><button className="icon" title="Voltar" onClick={closeOver}><ArrowLeft size={22} /></button><h1>{title}</h1></header>
+        {!s ? null : !s.total ? (
+          s.fresh + s.again === 0 ? <p>Não há músicas sem álbum para procurar.</p> : <>
+            <p>{s.fresh ? <>O Gambify vai consultar o MusicBrainz para {plural(s.fresh)} sem álbum{s.again > 0 && `. Outras ${s.again} já foram procuradas, sem resultado`}.</>
+              : <>{plural(s.again)} sem álbum já {s.again === 1 ? "foi procurada" : "foram procuradas"}, sem resultado. Dá para tentar de novo.</>} Só o título e o artista são enviados.</p>
+            <p>O que você definiu à mão não muda, e nada é gravado nos arquivos das músicas.</p>
+            <div className="find-actions"><button className="solid" disabled={busy} onClick={() => void run(() => invoke("album_search_start"))}><Globe size={16} /> Procurar</button><button className="soft" onClick={closeOver}>Agora não</button></div>
+          </>
+        ) : !s.ended ? <>
+          <div className="find-bar" role="progressbar" aria-label="Andamento" aria-valuenow={s.done} aria-valuemax={s.total}><i style={{ width: `${(s.done / s.total) * 100}%` }} /></div>
+          <p className="find-count">{s.done} de {plural(s.total)}</p>
+          <p>Com muitas músicas, pode levar mais de meia hora. Dá para continuar usando o Gambify: a busca segue em segundo plano.</p>
+          <div className="find-actions"><button className="soft" onClick={() => void invoke("album_search_stop")}>Parar</button></div>
+          <p>Se você parar, o que já foi achado fica para conferir, e o resto continua na próxima busca.</p>
+        </> : <>
+          {s.error && <p className="find-error">{s.error} O que já foi achado está aqui, e o resto continua na próxima busca.</p>}
+          {s.found.length + s.asks.length > 0 ? <p>Desmarque o que estiver errado, inclusive se a capa não for a certa. Nada é gravado nos arquivos das músicas.</p> : <p>Nenhum álbum foi achado desta vez.</p>}
+          {s.found.length > 0 && <h2>Achados</h2>}
+          {[...s.found].sort((a, b) => b.songs.length - a.songs.length).map((f) => (
+            <label key={f.group} className="found-album">
+              <input type="checkbox" checked={!off.has(f.group)} onChange={() => {
+                const next = new Set(off);
+                if (!next.delete(f.group)) next.add(f.group);
+                setOff(next);
+              }} />
+              <Art track={{ id: f.name, cover: !!f.art, art: f.art }} big />
+              <span className="names">
+                <strong>{f.name}</strong>
+                <span>{f.artist}{f.year && ` · ${f.year}`} · {plural(f.songs.length)}{f.single && " · single"}{!f.art && " · capa não encontrada"}</span>
+                <span>{names(f.songs)}</span>
+              </span>
+            </label>
+          ))}
+          {s.asks.length > 0 && <h2>Mais de um resultado</h2>}
+          {s.asks.map((a) => {
+            const pick = (group?: string) => {
+              const { [a.id]: _, ...rest } = picks;
+              setPicks(group ? { ...rest, [a.id]: group } : rest);
+            };
+            const now = a.options.find((o) => o.group === picks[a.id]);
+            return (
+              <div key={a.id} className="found-album">
+                <Art track={now ? { id: now.name, cover: !!now.art, art: now.art } : tracks.get(a.id)} big />
+                <div className="names">
+                  <strong>{tracks.get(a.id)?.title}</strong><span>{tracks.get(a.id)?.artist}</span>
+                  <div className="picks">
+                    {a.options.map((o) => <button key={o.group} aria-pressed={now === o} onClick={() => pick(o.group)}>{o.name}{o.year && ` (${o.year})`}</button>)}
+                    <button aria-pressed={!now} onClick={() => pick()}>Deixar sem álbum</button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </>}
+      </div>
+      {!!s?.total && s.ended && (
+        <footer>
+          <p>As que não foram achadas continuam em “Sem álbum”.</p>
+          {s.found.length + s.asks.length > 0 ? <>
+            <button className="text" disabled={busy} onClick={() => void run(() => invoke("album_search_drop"))}>Descartar</button>
+            <button className="solid" disabled={busy || !count} onClick={() => void save()}>Guardar {plural(count)}</button>
+          </> : <button className="solid" disabled={busy} onClick={() => void run(() => invoke("album_search_drop").then(closeOver))}>Fechar</button>}
+        </footer>
+      )}
+    </main>
+  );
+}
+
+/** Álbuns, em Configurações. */
+export function askForget() {
+  ask.set({
+    title: "Esquecer os álbuns achados?", value: "", action: "Esquecer", danger: true,
+    text: "Os álbuns e as capas que vieram da internet saem do Gambify. O que você definiu à mão e os arquivos das músicas continuam como estão.",
+    done: async () => {
+      try {
+        await invoke("album_forget");
+        notify("Os álbuns achados foram esquecidos.");
+      } catch (e) {
+        return String(e);
+      }
+    },
+  });
 }
 
 /** "Sem álbum": marcar várias e definir de uma vez. */

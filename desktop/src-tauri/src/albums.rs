@@ -2,6 +2,7 @@
 //! arquivos. Nada é gravado nas músicas.
 use crate::covers::Tags;
 use crate::db::{new_id, Db, Res};
+use crate::finder::Found;
 use crate::library::Library;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,8 @@ pub struct Album {
     pub year: Option<u32>,
     /// definido ou corrigido pelo usuário: a busca não mexe
     pub hand: bool,
+    /// tem algo que veio da internet
+    pub web: bool,
     /// capa guardada pelo app (`artwork.rs`)
     pub art: Option<String>,
     pub songs: Vec<Item>,
@@ -74,13 +77,23 @@ impl Db {
                  year INTEGER, hand INTEGER NOT NULL, art TEXT); \
                  CREATE TABLE IF NOT EXISTS album_tracks (track_id TEXT PRIMARY KEY, album_id TEXT NOT NULL, n INTEGER);",
             )
-            .map_err(text)
+            .map_err(text)?;
+        // o que veio da internet, para "Esquecer os álbuns achados" (não existia na primeira versão)
+        for (table, column) in [("albums", "web_art"), ("album_tracks", "web")] {
+            let sql = format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{column}'");
+            if self.con.query_row(&sql, [], |r| r.get::<_, i64>(0)).map_err(text)? == 0 {
+                self.con.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")).map_err(text)?;
+            }
+        }
+        Ok(())
     }
 
     fn albums(&self) -> Res<Vec<Album>> {
-        let mut st = self.con.prepare_cached("SELECT id, name, artist, year, hand, art FROM albums").map_err(text)?;
+        let mut st = self.con.prepare_cached(
+            "SELECT id, name, artist, year, hand, art, web_art OR EXISTS (SELECT 1 FROM album_tracks t WHERE t.album_id = albums.id AND t.web) FROM albums",
+        ).map_err(text)?;
         let get = |r: &rusqlite::Row| {
-            Ok(Album { id: r.get(0)?, name: r.get(1)?, artist: r.get(2)?, year: r.get(3)?, hand: r.get(4)?, art: r.get(5)?, songs: vec![] })
+            Ok(Album { id: r.get(0)?, name: r.get(1)?, artist: r.get(2)?, year: r.get(3)?, hand: r.get(4)?, art: r.get(5)?, web: r.get(6)?, songs: vec![] })
         };
         let mut all = st.query_map([], get).map_err(text)?.collect::<Result<Vec<_>, _>>().map_err(text)?;
         all.iter_mut().for_each(|a| a.art = a.art.take().filter(|x| !x.is_empty()));
@@ -131,17 +144,18 @@ impl Db {
         let put = || -> rusqlite::Result<()> {
             tx.execute(
                 "INSERT INTO albums (id, name, artist, year, hand) VALUES (?1, ?2, ?3, ?4, 1) ON CONFLICT (id) DO UPDATE \
-                 SET name = excluded.name, artist = excluded.artist, year = COALESCE(excluded.year, CASE WHEN ?5 THEN year END), hand = 1",
+                 SET name = excluded.name, artist = excluded.artist, year = COALESCE(excluded.year, CASE WHEN ?5 THEN year END), hand = 1, web_art = 0",
                 params![id, name, artist, e.year, twin.is_some()],
             )?;
             if let (Some(own), Some(_)) = (own, &twin) {
                 tx.execute("UPDATE albums SET art = (SELECT art FROM albums WHERE id = ?1) WHERE id = ?2 AND COALESCE(art, '') = ''", [own, &id])?;
                 tx.execute("UPDATE album_tracks SET album_id = ?2 WHERE album_id = ?1", [own, &id])?;
             }
+            tx.execute("UPDATE album_tracks SET web = 0 WHERE album_id = ?", [&id])?; // corrigido à mão: não é mais só um achado
             for s in &e.songs {
                 let known: Option<i64> = tx.query_row("SELECT 1 FROM tracks WHERE id = ?", [&s.id], |r| r.get(0)).optional()?;
                 if known.is_some() {
-                    tx.execute("INSERT OR REPLACE INTO album_tracks VALUES (?, ?, ?)", params![s.id, id, s.n])?;
+                    tx.execute("INSERT OR REPLACE INTO album_tracks (track_id, album_id, n) VALUES (?, ?, ?)", params![s.id, id, s.n])?;
                 }
             }
             match &e.art {
@@ -160,8 +174,57 @@ impl Db {
     pub fn album_remove(&mut self, tracks: &[String]) -> Res<()> {
         let tx = self.con.transaction_with_behavior(TransactionBehavior::Immediate).map_err(text)?;
         for id in tracks {
-            tx.execute("INSERT OR REPLACE INTO album_tracks VALUES (?, '', NULL)", [id]).map_err(text)?;
+            tx.execute("INSERT OR REPLACE INTO album_tracks (track_id, album_id) VALUES (?, '')", [id]).map_err(text)?;
         }
+        drop_empty(&tx).map_err(text)?;
+        tx.commit().map_err(text)
+    }
+
+    /// Músicas que a busca pode procurar: sem álbum, e que o usuário não tirou de um.
+    pub fn album_free(&self) -> Res<impl Fn(&str) -> bool> {
+        let taken = self.album_songs()?;
+        Ok(move |id: &str| !taken.contains_key(id))
+    }
+
+    /// Guarda o que a busca achou e o usuário conferiu. Nunca mexe no que foi feito à mão: num álbum
+    /// que já existe, só entram as músicas que não têm álbum e a capa que nunca houve.
+    pub fn album_add(&mut self, all: &[Found]) -> Res<usize> {
+        let have = self.albums()?;
+        let tx = self.con.transaction_with_behavior(TransactionBehavior::Immediate).map_err(text)?;
+        let mut count = 0;
+        let mut put = || -> rusqlite::Result<()> {
+            let mut new: Vec<(String, &Found)> = vec![];
+            for f in all {
+                let old = have.iter().find(|a| same((&a.name, &a.artist), (&f.name, &f.artist))).map(|a| a.id.clone());
+                let old = old.or_else(|| new.iter().find(|n| same((&n.1.name, &n.1.artist), (&f.name, &f.artist))).map(|n| n.0.clone()));
+                let id = old.unwrap_or_else(|| {
+                    new.push((new_id(), f));
+                    new.last().unwrap().0.clone()
+                });
+                tx.execute("INSERT OR IGNORE INTO albums (id, name, artist, year, hand) VALUES (?, ?, ?, ?, 0)", params![id, f.name, f.artist, f.year])?;
+                tx.execute("UPDATE albums SET art = ?, web_art = 1 WHERE id = ? AND art IS NULL AND ?1 IS NOT NULL", params![f.art, id])?;
+                for s in &f.songs {
+                    count += tx.execute(
+                        "INSERT OR IGNORE INTO album_tracks (track_id, album_id, n, web) SELECT id, ?, ?, 1 FROM tracks WHERE id = ?",
+                        params![id, s.n, s.id],
+                    )?;
+                }
+            }
+            drop_empty(&tx)
+        };
+        put().map_err(text)?;
+        tx.commit().map_err(text)?;
+        Ok(count)
+    }
+
+    /// "Esquecer os álbuns achados": sai o que veio da internet; fica o que foi feito à mão.
+    pub fn album_forget(&mut self) -> Res<()> {
+        let tx = self.con.transaction_with_behavior(TransactionBehavior::Immediate).map_err(text)?;
+        tx.execute_batch(
+            "DELETE FROM album_tracks WHERE web = 1; UPDATE albums SET art = NULL, web_art = 0 WHERE web_art = 1; \
+             DELETE FROM album_tracks WHERE album_id IN (SELECT id FROM albums WHERE hand = 0); DELETE FROM albums WHERE hand = 0;",
+        )
+        .map_err(text)?;
         drop_empty(&tx).map_err(text)?;
         tx.commit().map_err(text)
     }
@@ -169,7 +232,7 @@ impl Db {
     /// Repetidas: a que fica entra no álbum da que saiu, se não tiver um.
     pub fn album_follow(&mut self, keep: &str, gone: &[String]) -> Res<()> {
         for id in gone {
-            let sql = "INSERT OR IGNORE INTO album_tracks SELECT ?, album_id, n FROM album_tracks WHERE track_id = ? AND album_id <> ''";
+            let sql = "INSERT OR IGNORE INTO album_tracks (track_id, album_id, n, web) SELECT ?, album_id, n, web FROM album_tracks WHERE track_id = ? AND album_id <> ''";
             self.con.execute(sql, [keep, id]).map_err(text)?;
             self.con.execute("DELETE FROM album_tracks WHERE track_id = ?", [id]).map_err(text)?;
         }
@@ -205,7 +268,7 @@ pub fn all(db: &Db, lib: &Library) -> Res<Vec<Album>> {
         // sem artista do álbum, as participações dividiriam o álbum em vários
         let k = format!("{}|{}", key(album), key(artist));
         let a = files.entry(k.clone()).or_insert_with(|| Album {
-            id: format!("file:{k}"), name: album.clone(), artist: by.clone(), year: *year, hand: false, art: None, songs: vec![],
+            id: format!("file:{k}"), name: album.clone(), artist: by.clone(), year: *year, hand: false, web: false, art: None, songs: vec![],
         });
         a.year = a.year.or(*year);
         a.songs.push(Item { id: t.id.clone(), n: *n });
@@ -282,6 +345,33 @@ mod tests {
         for bad in [edit(None, "a", " ", "Eu"), edit(None, "a", "X", ""), edit(None, "", "X", "Eu"), edit(Some("nada"), "", "X", "Eu"), Edit { year: Some(24), ..edit(None, "a", "X", "Eu") }] {
             assert!(d.album_set(&bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn achados_nunca_mexem_no_que_foi_feito_a_mao() {
+        let (mut d, l) = (db("achados"), lib(&[]));
+        let found = |name: &str, songs: &str, art: Option<&str>| Found {
+            group: name.into(), name: name.into(), artist: "Eu".into(), year: Some(1999), single: false, art: art.map(String::from),
+            songs: songs.chars().map(|c| Item { id: c.into(), n: Some(7) }).collect(),
+        };
+        d.album_set(&Edit { art: Art::Remove, ..edit(None, "a", "Meu", "Eu") }).unwrap();
+        d.album_remove(&["b".into()]).unwrap();
+        assert!(!d.album_free().unwrap()("a") && !d.album_free().unwrap()("b") && d.album_free().unwrap()("c"), "a que ele tirou não é procurada");
+        let n = d.album_add(&[found("MEU", "abc", Some("f1")), found("Novo", "aZd", Some("f2")), found("novo", "e", None)]).unwrap();
+        assert_eq!((show(&d, &l).as_str(), n), ("Meu*=ca Novo=de", 3));
+        let all_ = all(&d, &l).unwrap();
+        assert_eq!((all_[0].year, all_[0].art.is_none(), all_[1].art.as_deref()), (Some(2024), true, Some("f2")), "nome, ano e capa dele ficam");
+        d.album_forget().unwrap();
+        assert_eq!((show(&d, &l).as_str(), d.arts().unwrap().len()), ("Meu*=a", 0));
+        d.album_add(&[found("Novo", "de", Some("f2"))]).unwrap();
+        let id = all(&d, &l).unwrap()[1].id.clone();
+        d.album_set(&edit(Some(&id), "", "Corrigido", "Eu")).unwrap();
+        d.album_forget().unwrap();
+        assert_eq!((show(&d, &l).as_str(), d.arts().unwrap().len()), ("Corrigido*=de Meu*=a", 1), "corrigido por ele: continua, com a capa");
+        // banco da primeira versão, sem as colunas novas
+        d.con.execute_batch("ALTER TABLE albums DROP COLUMN web_art; ALTER TABLE album_tracks DROP COLUMN web;").unwrap();
+        d.open_albums().unwrap();
+        assert_eq!(show(&d, &l), "Corrigido*=de Meu*=a");
     }
 
     #[test]
