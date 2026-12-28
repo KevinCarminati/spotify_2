@@ -98,6 +98,7 @@ class _SyncJob {
   Future<void> run() async {
     await pc.begin();
     final before = {for (final p in repo.playlists) p.id: '${p.name}|${p.tracks.join(',')}'};
+    final oldAlbums = {for (final a in repo._pcAlbums) a.id: jsonEncode(a)};
     var remote = _Remote(await pc.send('GET', 'library') as Map<String, dynamic>);
     await _ask(remote);
     await _rescue(remote);
@@ -110,12 +111,15 @@ class _SyncJob {
     _check();
     final lists = repo.playlists.where((p) => before[p.id] != '${p.name}|${p.tracks.join(',')}').length +
         before.keys.where((id) => repo.playlist(id) == null).length;
+    final albums = {for (final a in repo._pcAlbums) a.id: jsonEncode(a)};
+    final newAlbums = {...albums.keys, ...oldAlbums.keys}.where((id) => albums[id] != oldAlbums[id]).length;
     String n(int v, String one, String many) => '$v ${v == 1 ? one : many}';
     state.summary = [
       if (received > 0) n(received, 'música nova no celular', 'músicas novas no celular'),
       if (sent > 0) n(sent, 'música nova no PC', 'músicas novas no PC'),
       if (renamed > 0) n(renamed, 'nome corrigido no PC', 'nomes corrigidos no PC'),
       if (lists > 0) n(lists, 'playlist atualizada', 'playlists atualizadas'),
+      if (newAlbums > 0) n(newAlbums, 'álbum atualizado', 'álbuns atualizados'),
       if (lyrics > 0) n(lyrics, 'letra atualizada', 'letras atualizadas'),
       if (fromPhone > 0) n(fromPhone, 'versão do celular mantida', 'versões do celular mantidas'),
       if (fromPc > 0) n(fromPc, 'versão do PC mantida', 'versões do PC mantidas'),
@@ -539,6 +543,12 @@ class _SyncJob {
       }
       local.stamps[t.id] = t.lyricsStamp;
     }
+    for (final art in repo.wantedArts) {
+      if (cache.artFile(art).existsSync()) continue;
+      _check();
+      await _try(() async => cache.saveArt(art, await pc.bytes('covers/$art')));
+    }
+    await cache.cleanArts(repo.wantedArts);
     await local.save();
     repo._changed();
   }
@@ -552,6 +562,7 @@ class _Remote {
   final List<Playlist> playlists;
   final Session? session;
   final Set<String> erased, deletedPlaylists;
+  final List<Album>? albums; // null: app do PC mais antigo
 
   _Remote(Map<String, dynamic> j)
       : rev = j['rev'] as int,
@@ -559,6 +570,7 @@ class _Remote {
         library = [for (final id in j['library'] as List) id as String],
         playlists = [for (final p in j['playlists'] as List) Playlist.fromJson(p as Map<String, dynamic>)],
         session = j['session'] is Map<String, dynamic> ? Session.fromJson(j['session'] as Map<String, dynamic>) : null,
+        albums = j['albums'] is List ? [for (final a in j['albums'] as List) Album.fromJson(a as Map<String, dynamic>)] : null,
         erased = {for (final id in j['erased'] as List) id as String},
         deletedPlaylists = {for (final id in j['deletedPlaylists'] as List) id as String};
 }

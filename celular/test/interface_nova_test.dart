@@ -270,6 +270,31 @@ void main() {
     p.dispose();
   });
 
+  test('álbuns: capa só onde falta, resto intacto ao esquecer o PC', () async {
+    var r = await open();
+    final file = File('${dir.path}/biblioteca.json'), json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+    (json['tracks'] as List)[1]['cover'] = true; // a "b" tem capa própria
+    const art = '00112233445566aa';
+    json['albums'] = [
+      {'id': 'x', 'name': 'Disco', 'artist': 'Future', 'year': 2020, 'art': art, 'songs': [{'id': 'b', 'n': 1}, {'id': 'a', 'n': null}, {'id': 'sumiu', 'n': 3}]},
+      {'id': 'y', 'name': 'Sem nada', 'artist': 'Z', 'year': null, 'art': '../../fora', 'songs': [{'id': 'nada', 'n': 1}]},
+      {'id': 'z', 'name': 'Outro', 'artist': 'Z', 'year': null, 'art': '../../fora', 'songs': [{'id': 'c', 'n': 1}, {'id': 'a', 'n': 1}]},
+    ];
+    await file.writeAsString(jsonEncode(json));
+    r = await open(fresh: false);
+    expect([for (final a in r.albums) '${a.name}:${a.ids.join()}:${a.art}'], ['Disco:ba:$art', 'Outro:c:null'], reason: 'uma música só em um álbum; endereço estranho não vira arquivo');
+    expect((r.tracks['a']!.art, r.tracks['b']!.art, r.loose.map((t) => t.id).join()), (art, null, 'def'));
+    await r.cache.saveArt(art, [1]);
+    await r.cache.saveArt('ffffffffffffffff', [1]);
+    await r.cache.cleanArts(r.wantedArts);
+    expect((r.cache.cover(r.tracks['a']!)!.path, r.cache.artFile('ffffffffffffffff').existsSync()), (r.cache.artFile(art).path, false));
+    await r.renameTrack('a', 'Future', 'Outro nome');
+    expect(r.tracks['a']!.art, art);
+    await r.forgetPc();
+    r = await open(fresh: false);
+    expect((r.phoneOnly, r.albums.length, r.albums.first.year, r.cache.cover(r.tracks['a']!) != null), (true, 2, 2020, true));
+  });
+
   test('histórico: conta depois de 30 s ouvidos, sem as pausas', () {
     var t = Duration.zero;
     final m = Meter()..clock = () => t;

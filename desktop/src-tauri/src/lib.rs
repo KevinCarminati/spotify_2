@@ -1142,6 +1142,9 @@ impl phone::Host for Desk {
         }
         core.phone_changed.store(true, Ordering::Relaxed); // relê junto, daqui a pouco (`watch`)
     }
+    fn art(&self, art: &str) -> Option<PathBuf> {
+        artwork::path(&self.app.state::<Core>().dir.join("capas"), art)
+    }
     fn link_changed(&self) {
         let _ = self.app.emit("link", ());
     }

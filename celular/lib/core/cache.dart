@@ -26,6 +26,7 @@ enum CacheMode {
 /// - `minhas/<id>.<ext>`: músicas do celular (adicionadas nele ou que ficaram ao esquecer o PC).
 ///   O cache nunca mexe nesta pasta.
 /// - `capas/<id>`: capa embutida no arquivo.
+/// - `capas_albuns/<capa>.jpg`: capa de um álbum, uma só para todas as músicas dele.
 /// - `letras/<id>.json`: letra (com traduções), como o servidor entrega.
 /// - `letras_celular/<id>.lrc`: letra achada pelo celular no LRCLIB (o cache nunca apaga;
 ///   depois de enviada ao PC, vira um `letras/<id>.json` comum).
@@ -34,6 +35,7 @@ class Cache extends ChangeNotifier {
   final Directory audioDir;
   final Directory ownDir;
   final Directory coverDir;
+  final Directory artDir;
   final Directory lyricsDir;
   final Directory phoneLyricsDir;
 
@@ -43,7 +45,7 @@ class Cache extends ChangeNotifier {
 
   Timer? _saveTimer;
 
-  Cache._(this.prefs, this.audioDir, this.ownDir, this.coverDir, this.lyricsDir, this.phoneLyricsDir, this.mode,
+  Cache._(this.prefs, this.audioDir, this.ownDir, this.coverDir, this.artDir, this.lyricsDir, this.phoneLyricsDir, this.mode,
       this.chosen, this._lastPlayed);
 
   static Future<Cache> open(SharedPreferences prefs) async {
@@ -59,6 +61,7 @@ class Cache extends ChangeNotifier {
       await sub('musicas'),
       await sub('minhas'),
       await sub('capas'),
+      await sub('capas_albuns'),
       await sub('letras'),
       await sub('letras_celular'),
       CacheMode.values.firstWhere((m) => m.name == prefs.getString('cache.modo'),
@@ -97,7 +100,7 @@ class Cache extends ChangeNotifier {
   /// Espaço do cache (músicas do PC guardadas), capas e letras.
   Future<int> usedBytes() async {
     var total = 0;
-    for (final d in [audioDir, coverDir, lyricsDir]) {
+    for (final d in [audioDir, coverDir, artDir, lyricsDir]) {
       await for (final f in d.list()) {
         if (f is File) total += await f.length();
       }
@@ -189,10 +192,27 @@ class Cache extends ChangeNotifier {
   // ------------------------------------------------------------- capas
   File coverFile(String id) => File('${coverDir.path}/$id');
 
-  /// Capa guardada no celular, ou null.
+  File artFile(String art) => File('${artDir.path}/$art.jpg');
+
+  /// Capa guardada no celular (a da música ou, sem ela, a do álbum), ou null.
   File? cover(Track t) {
-    final f = coverFile(t.id);
-    return t.cover && f.existsSync() ? f : null;
+    final own = coverFile(t.id);
+    if (t.cover && own.existsSync()) return own;
+    if (t.art == null) return null;
+    final album = artFile(t.art!);
+    return album.existsSync() ? album : null;
+  }
+
+  Future<void> saveArt(String art, List<int> data) => _save(artFile(art), (f) => f.writeAsBytes(data, flush: true));
+
+  /// Apaga as capas de álbum que não estão em [used].
+  Future<void> cleanArts(Set<String> used) async {
+    await for (final f in artDir.list()) {
+      if (used.contains(_idOf(f)) && f.path.endsWith('.jpg')) continue;
+      try {
+        await f.delete();
+      } catch (_) {}
+    }
   }
 
   Future<void> saveCover(String id, List<int> data) => _save(coverFile(id), (f) => f.writeAsBytes(data, flush: true));

@@ -66,10 +66,20 @@ void main() {
         {'id': 'p1', 'name': 'Treino', 'kind': 'playlist', 'tracks': ['t5', 't6', 't7', 't0', 't3']},
         {'id': 'p2', 'name': 'Noite', 'kind': 'playlist', 'tracks': ['t8', 't2']},
       ],
+      'albums': [
+        {'id': 'a1', 'name': 'WRLD ON DRUGS', 'artist': 'Future, Juice WRLD', 'year': 2018, 'art': '00000000000000a1', 'songs': [{'id': 't0', 'n': 5}, {'id': 't1', 'n': 9}]},
+        {'id': 'a2', 'name': 'UTOPIA', 'artist': 'Travis Scott', 'year': 2023, 'art': '00000000000000a2', 'songs': [{'id': 't7', 'n': 1}, {'id': 't9', 'n': 8}]},
+        {'id': 'a3', 'name': 'Goodbye & Good Riddance', 'artist': 'Juice WRLD', 'year': 2018, 'art': null, 'songs': [{'id': 't3', 'n': 2}, {'id': 't2', 'n': 6}]},
+        {'id': 'a4', 'name': 'Um álbum com o nome bem comprido para cortar', 'artist': 'Um artista com nome comprido também', 'year': 2024, 'art': '00000000000000a4', 'songs': [{'id': 't5', 'n': 6}]},
+      ],
       'synced': 1,
     }));
     for (final s in ['musicas', 'letras', 'capas']) {
       await Directory('${dir.path}/$s').create();
+    }
+    await Directory('${dir.path}/capas_albuns').create();
+    for (final i in [1, 2, 4]) {
+      await File('../_testes/desktop/capas/${i * 3}.jpg').copy('${dir.path}/capas_albuns/00000000000000a$i.jpg');
     }
     for (var i = 0; i < names.length; i++) {
       if (i != 9) await File('${dir.path}/musicas/t$i.mp3').writeAsString('x');
@@ -443,6 +453,27 @@ void main() {
     await tap(find.text('Biblioteca'));
     await shot('29-biblioteca');
     expect(find.textContaining('Sincronizado há 5 dias'), findsOneWidget);
+    await tap(find.text('Álbuns'));
+    await shot('40-albuns');
+    expect(find.text('Com uma música só'), findsOneWidget);
+    await tap(find.text('Nome'));
+    expect(tester.getTopLeft(find.text('Goodbye & Good Riddance')).dx, lessThan(tester.getTopLeft(find.text('UTOPIA')).dx));
+    await tap(find.text('UTOPIA'));
+    await shot('41-album');
+    expect(find.text('8'), findsOneWidget, reason: 'número da faixa');
+    await tap(find.text('Hyaena certa'));
+    expect((player.current.value!.id, player.source), ('t7', 'UTOPIA'));
+    await back();
+    await tester.drag(find.text('UTOPIA').first, const Offset(0, -600));
+    await wait();
+    await tap(find.text('Ver'));
+    await shot('42-sem-album');
+    await back();
+    await back();
+    await tap(find.text('Buscar'));
+    await tester.enterText(find.byType(TextField), 'utopia');
+    await shot('43-busca-album');
+    expect(find.text('Hyaena certa'), findsWidgets);
     await tap(find.text('Início'));
     await tap(find.byTooltip('Configurações'));
     await shot('22-configuracoes');

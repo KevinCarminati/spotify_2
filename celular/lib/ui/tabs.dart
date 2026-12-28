@@ -5,6 +5,7 @@ import '../core/autos.dart';
 import '../core/models.dart';
 import '../core/text.dart';
 import 'add_music.dart';
+import 'albums.dart';
 import 'nav.dart';
 import 'settings.dart';
 import 'sound.dart';
@@ -222,7 +223,7 @@ class _SearchTabState extends State<SearchTab> {
                   decoration: InputDecoration(
                     filled: true,
                     fillColor: Colors.white.withValues(alpha: 0.08),
-                    hintText: 'Músicas, artistas e playlists',
+                    hintText: 'Músicas, artistas, álbuns e playlists',
                     hintStyle: const TextStyle(color: C.sub),
                     prefixIcon: const Icon(Icons.search, color: C.sub),
                     suffixIcon: _ctrl.text.isEmpty
@@ -280,13 +281,15 @@ class _SearchTabState extends State<SearchTab> {
       }
     }
     final people = artists.values.toList()..sort((a, b) => b.$2.length.compareTo(a.$2.length));
+    final inside = {for (final a in repo.albums) for (final id in a.ids) id: a.name};
+    final records = [for (final a in repo.albums) if (has(fold(a.name))) a];
     final hits = [
       for (var r = 0; r < 3; r++)
         for (final t in songs)
-          if (has(fold('${t.title} ${t.artist}')) && rank(t) == r) t
+          if (has(fold('${t.title} ${t.artist} ${inside[t.id] ?? ''}')) && rank(t) == r) t
     ];
     final lists = [for (final p in repo.playlists) if (has(fold(p.label))) p];
-    if (people.isEmpty && hits.isEmpty && lists.isEmpty) {
+    if (people.isEmpty && hits.isEmpty && lists.isEmpty && records.isEmpty) {
       return Padding(
         padding: const EdgeInsets.all(28),
         child: Text('Nada encontrado para “${_ctrl.text.trim()}”.', textAlign: TextAlign.center, style: const TextStyle(color: C.sub)),
@@ -294,6 +297,7 @@ class _SearchTabState extends State<SearchTab> {
     }
     return CustomScrollView(keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag, slivers: [
       SliverList.list(children: [
+        SomeAlbums(records),
         if (people.isNotEmpty) const SectionTitle('Artistas'),
         for (final (name, ids) in _allArtists ? people : people.take(_few))
           ListRow(
@@ -376,6 +380,13 @@ class LibraryTab extends StatelessWidget {
                   onTap: () => openLibrary(context),
                 ),
                 if (fav != null) row(fav),
+                if (repo.hasData)
+                  ListRow(
+                    cover: const ListCover(albums: true),
+                    title: 'Álbuns',
+                    subtitle: repo.albums.isEmpty ? 'Nenhum ainda' : plural(repo.albums.length, 'álbum', 'álbuns'),
+                    onTap: () => openAlbums(context),
+                  ),
                 if (repo.hasData) ...[
                   const SectionTitle('Automáticas'),
                   for (final k in AutoKind.values)

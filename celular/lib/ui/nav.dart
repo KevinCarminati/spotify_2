@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../app.dart';
 import '../core/autos.dart';
 import '../core/models.dart';
+import 'albums.dart';
 import 'track_list.dart';
 
 /// Abre uma tela dentro da aba atual, fechando antes o player e as janelas (definido pelo Shell).
@@ -18,6 +19,14 @@ void openPlaylist(BuildContext context, Playlist p) => Navigator.of(context).pus
 
 void openLibrary(BuildContext context) => Navigator.of(context).push(MaterialPageRoute(
     builder: (_) => const TrackListScreen(id: 'biblioteca', title: 'Todas as músicas', library: true)));
+
+void openAlbums(BuildContext context) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AlbumsScreen()));
+
+void openAlbum(BuildContext context, Album a) => Navigator.of(context).push(MaterialPageRoute(
+    builder: (_) => TrackListScreen(id: 'album:${a.id}', title: a.name, album: a.id)));
+
+void openLoose(BuildContext context) => Navigator.of(context).push(MaterialPageRoute(
+    builder: (_) => const TrackListScreen(id: 'sem-album', title: 'Sem álbum', loose: true)));
 
 void openAuto(BuildContext context, AutoKind k) => Navigator.of(context).push(MaterialPageRoute(
     builder: (_) => TrackListScreen(id: 'auto:${k.name}', title: k.title, auto: k)));

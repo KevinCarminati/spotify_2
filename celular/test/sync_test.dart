@@ -371,6 +371,41 @@ void main() {
       expect((await pc.call('prefs') as Map)['phoneLevel'], false);
     });
 
+    test('álbuns e capas do PC chegam ao celular, e o que sai de lá sai daqui', () async {
+      final arts = Directory('$profile/.organizador_musicas/app-novo/capas');
+      Track song(String id) => r.tracks[id]!;
+      final here = r.everySong.where(r.playable); // só a segunda tem capa no arquivo
+      final plain = here.firstWhere((t) => !t.cover), own = here.firstWhere((t) => t.cover);
+      expect((plain.cover, own.cover, r.albums.length), (false, true, 0));
+      final image = File('../_testes/desktop/capas/9.jpg').absolute.path.replaceAll('/', r'\\');
+      final art = (await pc.call('album_art_test', {'path': image}) as Map)['art'] as String;
+      Future<dynamic> set(Object art) => pc.call('album_set', {
+            'edit': {
+              'id': null, 'name': 'Disco', 'artist': 'A', 'year': 2020, 'art': art,
+              'songs': [{'id': own.id, 'n': 2}, {'id': plain.id, 'n': 1}],
+            }
+          });
+      await set({'use': art});
+      await sync();
+      expect((r.syncing.phase, r.syncing.summary.join('|')), (SyncPhase.done, '1 álbum atualizado'));
+      final a = r.albums.single;
+      expect((a.name, a.artist, a.year, a.ids.join(' ')), ('Disco', 'A', 2020, '${plain.id} ${own.id}'));
+      expect(r.cache.artFile(art).readAsBytesSync(), File('${arts.path}/$art.jpg').readAsBytesSync());
+      expect(r.cache.cover(song(plain.id))!.path, r.cache.artFile(art).path);
+      expect(r.cache.cover(song(own.id))!.path, r.cache.coverFile(own.id).path, reason: 'a capa própria continua');
+      await sync();
+      expect(r.syncing.summary, ['Já estava tudo em dia.']);
+      r = await Repo.open();
+      expect((r.albums.single.name, song(plain.id).art), ('Disco', art), reason: 'continua sem o PC');
+
+      await set('remove');
+      await sync();
+      expect((r.albums.single.art, r.cache.artFile(art).existsSync(), r.cache.cover(song(plain.id))), (null, false, null));
+      await pc.call('album_remove', {'tracks': [plain.id, own.id]});
+      await sync();
+      expect((r.albums.length, r.syncing.summary.join('|')), (0, '1 álbum atualizado'));
+    });
+
     test('mudou nos dois lados: pergunta qual manter', () async {
       final id = r.tracks.values.firstWhere((x) => x.title == 'Um certo').id;
       final lrc = File('$profile/musicas/0001 - A - Um certo.lrc');

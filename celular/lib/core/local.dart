@@ -100,6 +100,7 @@ class LocalData {
   Map<String, List<String>> order = {};
   Map<String, double> shift = {};
   Map<String, int> stamps = {};
+  List<Album> albums = []; // os que ficaram ao esquecer o PC
   Set<String> refused = {}; // músicas que o PC recusou (não são áudio): não tenta de novo
   Set<String> pendingErase = {}; // "Apagar dos dois lados" ainda não enviado ao PC
   Set<String> hidden = {}; // "tamanho:sha1" de arquivos da pasta vigiada que o Android não deixou apagar
@@ -135,6 +136,7 @@ class LocalData {
         };
         d.shift = {for (final e in (j['shift'] as Map? ?? const {}).entries) e.key.toString(): (e.value as num).toDouble()};
         d.stamps = {for (final e in (j['stamps'] as Map? ?? const {}).entries) e.key.toString(): (e.value as num).toInt()};
+        d.albums = [for (final a in (j['albums'] as List? ?? const [])) Album.fromJson(a as Map<String, dynamic>)];
         d.refused = ids('refused');
         d.pendingErase = ids('pending_erase');
         d.hidden = ids('hidden');
@@ -163,6 +165,7 @@ class LocalData {
       'order': order,
       'shift': shift,
       'stamps': stamps,
+      'albums': [for (final a in albums) a.toJson()],
       'refused': refused.toList(),
       'pending_erase': pendingErase.toList(),
       'hidden': hidden.toList(),

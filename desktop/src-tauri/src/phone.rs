@@ -6,7 +6,7 @@ use crate::history::{Heard, PAGE};
 use crate::library::Library;
 use crate::link::{Link, Orders, Progress};
 use crate::track::{is_audio, norm, Track};
-use crate::{covers, lyrics, organize, track};
+use crate::{albums, covers, lyrics, organize, track};
 use bytes::Bytes;
 use http_body_util::{combinators::BoxBody, BodyExt, Full, Limited, StreamBody};
 use hyper::body::{Frame, Incoming};
@@ -38,6 +38,8 @@ pub trait Host: Send + Sync {
     fn changed(&self, erased: Vec<String>);
     /// pareamento ou andamento mudaram
     fn link_changed(&self);
+    /// arquivo de uma capa de álbum guardada pelo app
+    fn art(&self, art: &str) -> Option<PathBuf>;
     /// o celular está com "Nivelar o volume" ligado (ou não)
     fn level(&self, on: bool);
 }
@@ -202,6 +204,10 @@ async fn route(link: &Link, host: Arc<dyn Host>, parts: &[&str], req: Request<In
             Some(data) => Ok(Response::builder().header("Content-Type", "application/octet-stream").body(full(data)).unwrap()),
             None => Err((StatusCode::NOT_FOUND, "esta música não tem capa".into())),
         },
+        (Method::GET, ["v1", "covers", art]) => {
+            let file = h.art(art).ok_or((StatusCode::NOT_FOUND, "capa não encontrada".to_string()))?;
+            send_file(&file, 0)
+        }
         (Method::GET, ["v1", "tracks", id, "lyrics"]) => {
             let all = lyrics_json(&song(h, id)?.path).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
             ok(all.ok_or((StatusCode::NOT_FOUND, "esta música não tem letra".to_string()))?)
@@ -293,9 +299,9 @@ async fn read<T: DeserializeOwned>(req: Request<Incoming>) -> Result<T, Fail> {
 
 // ---------------------------------------------------------------- leitura
 fn library(h: &dyn Host) -> Answer {
-    let (rev, rows, lists, session, erased, deleted) = with(h, |db| {
+    let (rev, rows, lists, session, erased, deleted, albums) = with(h, |db| {
         let session: Value = db.meta("session_pc").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        Ok((db.revision(), db.for_phone()?, db.playlists()?, session, db.deleted("erased")?, db.deleted("playlist")?))
+        Ok((db.revision(), db.for_phone()?, db.playlists()?, session, db.deleted("erased")?, db.deleted("playlist")?, albums::all(db, &h.lib().read().unwrap()).ok()))
     })?;
     let lib = h.lib().read().unwrap();
     let tracks: Vec<Value> = rows
@@ -335,7 +341,7 @@ fn library(h: &dyn Host) -> Answer {
     }
     ok(json!({
         "rev": rev, "tracks": tracks, "library": lib.order, "playlists": lists, "session": session,
-        "erased": erased, "deletedPlaylists": deleted,
+        "albums": albums, "erased": erased, "deletedPlaylists": deleted,
     }))
 }
 

@@ -53,11 +53,15 @@ class Repo extends ChangeNotifier {
   Map<String, Track> _pcTracks = {};
   List<String> _pcLibrary = [];
   List<Playlist> _pcPlaylists = [];
+  List<Album> _pcAlbums = [];
 
   // resultado final
   Map<String, Track> tracks = {};
   List<String> library = [];
   List<Playlist> playlists = [];
+
+  /// Álbuns, só com as músicas que estão em alguma lista.
+  List<Album> albums = [];
   Session? pcSession;
 
   int? syncedAt; // última atualização com o PC (segundos desde 1970)
@@ -178,7 +182,38 @@ class Repo extends ChangeNotifier {
         for (final p in playlists) p.copyWith(tracks: [for (final id in p.tracks) if (!drop.contains(id)) id])
       ];
     }
+    _rebuildAlbums();
   }
+
+  /// Os álbuns do PC (e os que ficaram de um PC esquecido), e a capa deles nas músicas sem capa própria.
+  void _rebuildAlbums() {
+    final shown = {for (final t in everySong) t.id};
+    final placed = <String>{};
+    albums = [
+      for (final a in [..._pcAlbums, ...local.albums])
+        if (a.only((id) => shown.contains(id) && placed.add(id)) case final mine when mine.songs.isNotEmpty) mine
+    ];
+    for (final a in albums) {
+      if (a.art == null) continue;
+      for (final id in a.ids) {
+        if (!tracks[id]!.cover) tracks[id] = tracks[id]!.copyWith(art: a.art);
+      }
+    }
+  }
+
+  /// Músicas sem álbum.
+  List<Track> get loose {
+    final inside = {for (final a in albums) ...a.ids};
+    return [for (final t in everySong) if (!inside.contains(t.id)) t];
+  }
+
+  Album? album(String id) => albums.where((a) => a.id == id).firstOrNull;
+
+  /// Capas de álbum que o celular precisa: as dos que têm alguma música aqui.
+  Set<String> get wantedArts => {
+        for (final a in albums)
+          if (a.art != null && a.ids.any((id) => playable(tracks[id]!))) a.art!
+      };
 
   /// A playlist na ordem feita no celular. As músicas que entraram depois ficam no fim.
   Playlist _ordered(Playlist p) {
@@ -303,6 +338,7 @@ class Repo extends ChangeNotifier {
     if (!local.playlists.any((p) => p.isFavorites)) {
       local.playlists.insert(0, Playlist(id: newId(), name: 'Músicas curtidas', kind: 'favorites', tracks: const []));
     }
+    local.albums = [for (final a in albums) a.only(all.containsKey)]..removeWhere((a) => a.songs.isEmpty);
     local.changes = [];
     local.order = {}; // já aplicada acima
     local.replaced = {}; // sem PC, é só a letra da música
@@ -317,6 +353,7 @@ class Repo extends ChangeNotifier {
     _pcTracks = {};
     _pcLibrary = [];
     _pcPlaylists = [];
+    _pcAlbums = [];
     phoneOnly = true;
     await prefs.setString('modo', 'celular');
     await prefs.remove('pc.antigo');
@@ -325,6 +362,7 @@ class Repo extends ChangeNotifier {
       if (await _snapshot.exists()) await _snapshot.delete();
     } catch (_) {}
     _rebuild();
+    await cache.cleanArts(wantedArts);
     Log.write('PC esquecido: ${kept.length} músicas ficaram no celular');
     notifyListeners();
   }
@@ -424,6 +462,13 @@ class Repo extends ChangeNotifier {
     _pcTracks = r.tracks;
     _pcLibrary = r.library;
     _pcPlaylists = r.playlists;
+    if (r.albums != null) {
+      _pcAlbums = r.albums!;
+      if (_pcAlbums.isNotEmpty && local.albums.isNotEmpty) {
+        local.albums = []; // daqui em diante, valem os do PC
+        await local.save();
+      }
+    }
     pcSession = r.session;
     _changed();
     await _saveSnapshot();
@@ -438,6 +483,7 @@ class Repo extends ChangeNotifier {
       };
       _pcLibrary = [for (final id in (j['library'] as List)) id.toString()];
       _pcPlaylists = [for (final p in (j['playlists'] as List)) Playlist.fromJson(p as Map<String, dynamic>)];
+      _pcAlbums = [for (final a in (j['albums'] as List? ?? const [])) Album.fromJson(a as Map<String, dynamic>)];
       syncedAt = (j['synced'] as num?)?.toInt();
       if (j['session'] is Map<String, dynamic>) pcSession = Session.fromJson(j['session'] as Map<String, dynamic>);
     } catch (_) {}
@@ -449,6 +495,7 @@ class Repo extends ChangeNotifier {
       'tracks': [for (final t in _pcTracks.values) t.toJson()],
       'library': _pcLibrary,
       'playlists': [for (final p in _pcPlaylists) p.toJson()],
+      'albums': [for (final a in _pcAlbums) a.toJson()],
       'synced': syncedAt,
       'session': pcSession?.toJson(),
     }));
@@ -784,6 +831,10 @@ class Repo extends ChangeNotifier {
     for (final set in [local.phoneLyrics, local.pendingLyrics, local.replaced]) {
       if (set.remove(from)) set.add(to);
     }
+    local.albums = [
+      for (final a in local.albums)
+        Album(id: a.id, name: a.name, artist: a.artist, year: a.year, art: a.art, songs: [for (final (id, n) in a.songs) (m(id), n)])
+    ];
     local.order = {for (final e in local.order.entries) e.key: dedup(e.value)};
     final name = local.names.remove(from), shift = local.shift.remove(from);
     if (name != null) local.names[to] = name;

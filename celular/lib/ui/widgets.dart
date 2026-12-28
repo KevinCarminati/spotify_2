@@ -118,9 +118,10 @@ class ListCover extends StatelessWidget {
   final bool favorites;
   final bool library;
   final bool round; // artista
+  final bool albums; // o atalho de Álbuns
   final AutoKind? auto;
   const ListCover(
-      {super.key, this.trackIds = const [], this.size = 50, this.favorites = false, this.library = false, this.round = false, this.auto});
+      {super.key, this.trackIds = const [], this.size = 50, this.favorites = false, this.library = false, this.round = false, this.albums = false, this.auto});
 
   @override
   Widget build(BuildContext context) {
@@ -138,6 +139,14 @@ class ListCover extends StatelessWidget {
         child: Icon(icon, color: Colors.white, size: size * 0.46),
       );
     }
+    if (albums) {
+      return Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(color: const Color(0xFF2F5F8A), borderRadius: BorderRadius.circular(radius)),
+        child: Icon(Icons.album_outlined, color: Colors.white, size: size * 0.5),
+      );
+    }
     if (favorites || library) {
       return Container(
         width: size,
@@ -149,7 +158,7 @@ class ListCover extends StatelessWidget {
     }
     final list = repo.resolve(trackIds.take(60));
     return CoverImage(
-        track: list.where((t) => t.cover).firstOrNull ?? list.firstOrNull, size: size, radius: radius);
+        track: list.where((t) => t.hasCover).firstOrNull ?? list.firstOrNull, size: size, radius: radius);
   }
 }
 
@@ -164,7 +173,8 @@ class Tint extends StatefulWidget {
 }
 
 class _TintState extends State<Tint> {
-  static final Map<String, Color> _mem = {};
+  static final Map<String, Color> _mem = {}; // por música e capa do álbum, que pode mudar
+  static String _key(Track t) => '${t.id} ${t.cover ? '' : t.art ?? ''}';
   late Color _color;
 
   @override
@@ -176,19 +186,20 @@ class _TintState extends State<Tint> {
   @override
   void didUpdateWidget(Tint old) {
     super.didUpdateWidget(old);
-    if (old.track.id != widget.track.id) _load();
+    if (_key(old.track) != _key(widget.track)) _load();
   }
 
   void _load() {
     final t = widget.track;
-    _color = _mem[t.id] ?? toneOf(t.id);
-    if (_mem.containsKey(t.id) || !t.cover) return;
+    final key = _key(t);
+    _color = _mem[key] ?? toneOf(t.id);
+    if (_mem.containsKey(key) || !t.hasCover) return;
     final file = repo.cache.cover(t);
     if (file == null) return;
     coverTint(file).then((c) {
       if (c == null) return;
-      _mem[t.id] = c;
-      if (mounted && widget.track.id == t.id) setState(() => _color = c);
+      _mem[key] = c;
+      if (mounted && _key(widget.track) == key) setState(() => _color = c);
     });
   }
 
@@ -308,8 +319,9 @@ class TrackTile extends StatelessWidget {
   final Widget? trailing; // no lugar do ⋮
   final bool selectable;
   final String? note; // no lugar da duração
+  final String? number; // no lugar da capa
   const TrackTile(
-      {super.key, required this.track, required this.onTap, this.inList, this.words = const [], this.trailing, this.selectable = true, this.note});
+      {super.key, required this.track, required this.onTap, this.inList, this.words = const [], this.trailing, this.selectable = true, this.note, this.number});
 
   @override
   Widget build(BuildContext context) {
@@ -344,7 +356,14 @@ class TrackTile extends StatelessWidget {
                   child: Opacity(
                     opacity: ok ? 1 : 0.4,
                     child: Row(children: [
-                      CoverImage(track: track, size: 46),
+                      if (number != null)
+                        SizedBox(
+                          width: 28,
+                          height: 46,
+                          child: Center(child: Text(number!, style: TextStyle(color: playing ? C.accent : C.sub))),
+                        )
+                      else
+                        CoverImage(track: track, size: 46),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

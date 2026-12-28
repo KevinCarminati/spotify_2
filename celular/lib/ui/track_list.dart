@@ -5,6 +5,7 @@ import '../core/autos.dart';
 import '../core/models.dart';
 import '../core/month.dart';
 import '../core/text.dart';
+import 'albums.dart';
 import 'edit_lists.dart';
 import 'nav.dart';
 import 'widgets.dart';
@@ -19,7 +20,7 @@ const _sortNames = {
   _Sort.reversed: 'Invertida',
 };
 
-/// Uma lista de músicas: playlist, favoritas, lista automática, a biblioteca inteira ou a página de um artista.
+/// Uma lista de músicas: playlist, favoritas, lista automática, a biblioteca inteira ou a página de um artista ou de um álbum.
 class TrackListScreen extends StatefulWidget {
   final String id; // ID da playlist, "biblioteca" ou "artista:nome"
   final String title;
@@ -27,8 +28,10 @@ class TrackListScreen extends StatefulWidget {
   final bool library;
   final String? artist;
   final AutoKind? auto;
+  final String? album; // ID do álbum
+  final bool loose; // músicas sem álbum
   const TrackListScreen(
-      {super.key, required this.id, required this.title, this.favorites = false, this.library = false, this.artist, this.auto});
+      {super.key, this.album, this.loose = false, required this.id, required this.title, this.favorites = false, this.library = false, this.artist, this.auto});
 
   @override
   State<TrackListScreen> createState() => _TrackListScreenState();
@@ -40,8 +43,14 @@ class _TrackListScreenState extends State<TrackListScreen> {
   _Sort _sort = _Sort.list; // só muda o que aparece na tela
   List<String>? _moving; // mudando a ordem da playlist
 
+  Album? get _album => widget.album == null ? null : repo.album(widget.album!);
+
   List<String> get _ids => widget.library
       ? repo.library
+      : widget.album != null
+      ? [...?_album?.ids]
+      : widget.loose
+      ? [for (final t in repo.loose) t.id]
       : widget.auto != null
       ? repo.autos.ids[widget.auto]!
       : widget.artist != null
@@ -138,7 +147,9 @@ class _TrackListScreenState extends State<TrackListScreen> {
           final words = fold(_filter).split(' ').where((w) => w.isNotEmpty).toList();
           final sorted = _sorted(all);
           final shown = [for (final t in sorted) if (words.every(fold('${t.title} ${t.artist}').contains)) t];
-          final playlist = widget.library || widget.artist != null || widget.auto != null ? null : repo.playlist(widget.id);
+          final playlist = widget.library || widget.artist != null || widget.auto != null || widget.album != null || widget.loose ? null : repo.playlist(widget.id);
+          final numbers = {for (final (id, n) in _album?.songs ?? const <(String, int?)>[]) id: n};
+          final numbered = numbers.values.any((n) => n != null);
           return Scaffold(
             body: CustomScrollView(slivers: [
               SliverAppBar(
@@ -178,6 +189,7 @@ class _TrackListScreenState extends State<TrackListScreen> {
                     track: shown[i],
                     words: words,
                     inList: playlist?.id,
+                    number: widget.album == null ? null : numbered ? '${numbers[shown[i].id] ?? '–'}' : '${ids.indexOf(shown[i].id) + 1}',
                     note: repo.autos.notes[widget.auto]?[shown[i].id],
                     // escolhida pela busca, a fila segue com a lista inteira
                     onTap: () => player.playList(sorted, sorted.indexOf(shown[i]), source: playlist?.label ?? widget.title),
@@ -194,6 +206,8 @@ class _TrackListScreenState extends State<TrackListScreen> {
                                   ? repo.autos.empty(widget.auto!)
                               : widget.favorites
                                   ? 'Toque no coração de uma música para ela aparecer aqui.'
+                                  : widget.loose
+                                  ? 'Todas as músicas têm álbum.'
                                   : 'Nenhuma música aqui.',
                           textAlign: TextAlign.center,
                           style: const TextStyle(color: C.sub)),
@@ -210,12 +224,16 @@ class _TrackListScreenState extends State<TrackListScreen> {
 
   Widget _head(List<Track> all, Playlist? playlist, List<Track> shown) {
     final total = all.fold<double>(0, (s, t) => s + (t.duration ?? 0));
-    final title = playlist?.label ?? widget.title;
+    final album = _album;
+    final title = playlist?.label ?? album?.name ?? widget.title;
     final here = player.source == title;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
         child: Row(children: [
+          if (album != null)
+            AlbumCover(album, size: 112)
+          else
           ListCover(
               trackIds: [for (final t in all) t.id],
               size: widget.artist != null ? 104 : 88,
@@ -226,14 +244,21 @@ class _TrackListScreenState extends State<TrackListScreen> {
           const SizedBox(width: 16),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(widget.artist != null ? 'Artista' : widget.library ? 'Biblioteca' : widget.auto != null ? 'Lista automática' : 'Playlist',
+              Text(widget.album != null ? 'Álbum' : widget.loose ? 'Biblioteca' : widget.artist != null ? 'Artista' : widget.library ? 'Biblioteca' : widget.auto != null ? 'Lista automática' : 'Playlist',
                   style: const TextStyle(color: C.sub, fontSize: 13)),
               Text(title,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 25, height: 1.15, fontWeight: FontWeight.w700)),
               const SizedBox(height: 5),
-              Text('${plural(all.length, 'música', 'músicas')}${total > 0 ? ' · ${fmtTotal(total)}' : ''}',
+              if (album != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 3),
+                  child: ArtistLinks(
+                      track: Track(id: album.id, title: album.name, artist: album.artist, ext: ''),
+                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+                ),
+              Text('${album?.year != null ? '${album!.year} · ' : ''}${plural(all.length, 'música', 'músicas')}${total > 0 ? ' · ${fmtTotal(total)}' : ''}',
                   style: const TextStyle(color: C.sub, fontSize: 13)),
             ]),
           ),
@@ -245,6 +270,7 @@ class _TrackListScreenState extends State<TrackListScreen> {
           child: Text(widget.auto!.rule, style: const TextStyle(color: C.sub, height: 1.4)),
         ),
       if (widget.artist != null) _Partners(tracks: all, me: widget.artist!),
+      if (widget.artist != null) _albumsOf(widget.artist!, all),
       if (_moving != null)
         const Padding(
           padding: EdgeInsets.fromLTRB(16, 18, 16, 10),
@@ -287,6 +313,15 @@ class _TrackListScreenState extends State<TrackListScreen> {
           ]),
         ),
     ]);
+  }
+
+  /// Os álbuns do artista primeiro; depois, os de outros em que ele participa.
+  Widget _albumsOf(String artist, List<Track> songs) {
+    final me = fold(artist), here = {for (final t in songs) t.id};
+    bool own(Album a) => artistsOf(a.artist).any((x) => fold(x) == me);
+    final list = [for (final a in repo.albums) if (own(a) || a.ids.any(here.contains)) a];
+    return SomeAlbums([...list.where(own), ...list.where((a) => !own(a))],
+        note: (a) => own(a) ? plural(a.songs.length, 'música', 'músicas') : 'Participa · ${a.artist}');
   }
 
   Widget _reorder() {

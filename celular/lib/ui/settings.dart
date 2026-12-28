@@ -266,6 +266,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 for (final t in repo.tracks.values)
                   if (t.own || t.path != null) t.id
               });
+              await repo.cache.cleanArts(repo.wantedArts);
               await _measure();
             }
           },

@@ -35,6 +35,9 @@ class Track {
   final int? fpSize;
   final String? fpHash;
 
+  /// Capa do álbum (`capas_albuns/<art>.jpg`), para a música sem capa própria. Vem dos álbuns; não é gravada.
+  final String? art;
+
   const Track({
     required this.id,
     required this.title,
@@ -54,6 +57,7 @@ class Track {
     this.path,
     this.fpSize,
     this.fpHash,
+    this.art,
   });
 
   Track copyWith({
@@ -69,6 +73,7 @@ class Track {
     String? path,
     int? fpSize,
     String? fpHash,
+    String? art,
   }) =>
       Track(
         id: id ?? this.id,
@@ -89,6 +94,7 @@ class Track {
         path: path ?? this.path,
         fpSize: fpSize ?? this.fpSize,
         fpHash: fpHash ?? this.fpHash,
+        art: art ?? this.art,
       );
 
   factory Track.fromJson(Map<String, dynamic> j) => Track(
@@ -132,6 +138,8 @@ class Track {
         if (fpSize != null) 'fp_size': fpSize,
         if (fpHash != null) 'fp_hash': fpHash,
       };
+
+  bool get hasCover => cover || art != null;
 
   /// "Título" ou o nome do arquivo quando não há título.
   String get label => title.isNotEmpty ? title : 'Sem título';
@@ -282,5 +290,39 @@ class Session {
         'repeat': repeat,
         'source': source,
         'updated': updated,
+      };
+}
+
+/// Um álbum, como o PC manda (desktop/src-tauri/src/albums.rs).
+class Album {
+  final String id;
+  final String name;
+  final String artist;
+  final int? year;
+  final String? art; // capa guardada pelo PC
+  final List<(String, int?)> songs; // música e número da faixa, na ordem
+
+  const Album({required this.id, required this.name, required this.artist, this.year, this.art, required this.songs});
+
+  Iterable<String> get ids => songs.map((s) => s.$1);
+
+  /// O mesmo álbum só com estas músicas.
+  Album only(bool Function(String id) keep) =>
+      Album(id: id, name: name, artist: artist, year: year, art: art, songs: [for (final s in songs) if (keep(s.$1)) s]);
+
+  static final _art = RegExp(r'^[0-9a-f]{16}$'); // vira nome de arquivo
+
+  factory Album.fromJson(Map<String, dynamic> j) => Album(
+        id: j['id'] as String,
+        name: j['name'] as String,
+        artist: (j['artist'] as String?) ?? '',
+        year: (j['year'] as num?)?.toInt(),
+        art: _art.hasMatch(j['art']?.toString() ?? '') ? j['art'] as String : null,
+        songs: [for (final s in j['songs'] as List) ((s as Map)['id'] as String, (s['n'] as num?)?.toInt())],
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id, 'name': name, 'artist': artist, 'year': year, 'art': art,
+        'songs': [for (final (id, n) in songs) {'id': id, 'n': n}],
       };
 }
