@@ -381,11 +381,25 @@ fn scan_info(app: &AppHandle) {
         let all = lib.order.iter().chain(others).map(|id| &lib.tracks[id]);
         all.filter(|t| !t.missing && !t.scanned).map(|t| (t.id.clone(), t.path.clone())).collect()
     };
+    // o que não mudou desde a última leitura não precisa ser aberto
+    let mut kept = if paths.is_empty() { HashMap::new() } else { with_db(&core, |db| db.scans()).unwrap_or_default() };
+    let mut fresh = Vec::new();
     let mut out = Vec::new();
     let mut sent = Instant::now();
     let last = paths.len().saturating_sub(1);
     for (i, (id, path)) in paths.into_iter().enumerate() {
-        let info = covers::info(&path);
+        let at = loudness::stamp(&path);
+        let info = match kept.remove(&id) {
+            Some((then, info)) if Some(then) == at => info,
+            _ => {
+                let info = covers::info(&path);
+                // sem duração, o arquivo não abriu (pode estar em uso): tenta de novo na próxima vez
+                if let Some(at) = at.filter(|at| info.duration > 0.0 && loudness::stamp(&path) == Some(*at)) {
+                    fresh.push((id.clone(), at, info.clone()));
+                }
+                info
+            }
+        };
         if let Some(t) = core.lib.write().unwrap().tracks.get_mut(&id).filter(|t| t.path == path) {
             (t.duration, t.cover, t.scanned) = (info.duration, info.cover, true);
             t.tags = info.tags;
@@ -399,6 +413,12 @@ fn scan_info(app: &AppHandle) {
                 let _ = app.emit("info", &out);
             }
             out.clear();
+            if !fresh.is_empty() {
+                if let Err(e) = with_db(&core, |db| db.save_scans(&fresh)) {
+                    eprintln!("{e}");
+                }
+                fresh.clear();
+            }
             sent = Instant::now();
         }
     }
@@ -1460,7 +1480,7 @@ fn open_database(dir: &std::path::Path) -> (Option<Db>, Option<String>) {
         Ok(mut db) => {
             let why = db.backup(&dir.join("backup")).err();
             if why.is_none() {
-                if let Err(e) = db.open_history().and_then(|_| db.open_loudness()).and_then(|_| db.open_albums()) {
+                if let Err(e) = db.open_history().and_then(|_| db.open_loudness()).and_then(|_| db.open_albums()).and_then(|_| db.open_scans()) {
                     eprintln!("{e}");
                 }
             }

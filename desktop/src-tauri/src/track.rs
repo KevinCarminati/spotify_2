@@ -33,9 +33,14 @@ pub struct Track {
 
 impl Track {
     pub fn new(id: String, path: PathBuf) -> Self {
+        let missing = !path.is_file();
+        Self::known(id, path, missing)
+    }
+
+    /// Quando já se sabe se o arquivo está lá.
+    pub fn known(id: String, path: PathBuf, missing: bool) -> Self {
         let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let (num, artist, title) = parse_name(&stem);
-        let missing = !path.is_file();
         Track { id, path, num, title, artist, duration: 0.0, cover: false, missing, scanned: false, loudness: None, art: None, tags: None }
     }
 

@@ -1,15 +1,20 @@
 //! Capas embutidas nas músicas: sempre em miniatura, guardada em disco. A imagem original nunca
 //! vai para a interface (uma capa de 3000×3000 ocupa uns 36 MB depois de aberta).
+use crate::db::{Db, Res};
+use crate::loudness::Stamp;
 use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, DynamicImage, ImageReader, Limits};
 use lofty::prelude::*;
 use lofty::tag::ItemKey;
 use lofty::{config::ParseOptions, probe::Probe};
+use rusqlite::params;
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 pub const SIZES: [u32; 2] = [96, 480];
 
+#[derive(Clone, Debug, PartialEq)]
 pub struct Info {
     pub duration: f64,
     pub cover: bool,
@@ -36,6 +41,55 @@ fn tags(f: &lofty::file::TaggedFile) -> Option<Tags> {
         year: get(ItemKey::RecordingDate).or_else(|| get(ItemKey::Year)).and_then(number).filter(|y| (1000..=9999).contains(y)),
         n: get(ItemKey::TrackNumber).and_then(number).filter(|n| *n < 10000),
     })
+}
+
+fn text(e: rusqlite::Error) -> String {
+    format!("leitura das músicas: {e}")
+}
+
+/// O que já foi lido de cada arquivo, para não abrir todos de novo a cada vez que o app abre. Só vale
+/// enquanto o arquivo tiver o mesmo tamanho e a mesma data.
+impl Db {
+    /// Como a do histórico: só depois da cópia de segurança, e o app em Python a ignora.
+    pub fn open_scans(&mut self) -> Res<()> {
+        self.con
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS scans (track_id TEXT PRIMARY KEY, size INTEGER NOT NULL, changed INTEGER NOT NULL, \
+                 duration REAL NOT NULL, cover INTEGER NOT NULL, album TEXT, artist TEXT, year INTEGER, n INTEGER);",
+            )
+            .map_err(text)
+    }
+
+    pub fn scans(&self) -> Res<HashMap<String, (Stamp, Info)>> {
+        let mut st = self
+            .con
+            .prepare_cached("SELECT track_id, size, changed, duration, cover, album, artist, year, n FROM scans")
+            .map_err(text)?;
+        let get = |r: &rusqlite::Row| {
+            let (artist, year, n) = (r.get::<_, Option<String>>(6)?.unwrap_or_default(), r.get(7)?, r.get(8)?);
+            let tags = r.get::<_, Option<String>>(5)?.map(|album| Tags { album, artist, year, n });
+            Ok((r.get(0)?, ((r.get(1)?, r.get(2)?), Info { duration: r.get(3)?, cover: r.get(4)?, tags })))
+        };
+        let rows = st.query_map([], get).map_err(text)?.collect::<Result<_, _>>();
+        rows.map_err(text)
+    }
+
+    /// Não aumenta a revisão: não é uma mudança do usuário "para enviar".
+    pub fn save_scans(&mut self, all: &[(String, Stamp, Info)]) -> Res<()> {
+        let tx = self.con.transaction().map_err(text)?;
+        for (id, at, i) in all {
+            let t = i.tags.as_ref();
+            tx.prepare_cached("INSERT OR REPLACE INTO scans VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                .and_then(|mut st| {
+                    st.execute(params![
+                        id, at.0, at.1, i.duration, i.cover,
+                        t.map(|t| &t.album), t.map(|t| &t.artist), t.and_then(|t| t.year), t.and_then(|t| t.n)
+                    ])
+                })
+                .map_err(text)?;
+        }
+        tx.commit().map_err(text)
+    }
 }
 
 /// A capa como está no arquivo.
@@ -130,4 +184,32 @@ pub fn color(thumb: &Path) -> Option<[u8; 3]> {
     let best = bins.iter().max_by(|a, b| a[3].total_cmp(&b[3]))?;
     let c = if best[3] > img.pixels().len() as f32 * 0.01 { best } else { &gray };
     Some([0, 1, 2].map(|i| (c[i] / c[3] * 255.0) as u8))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leitura_guardada_volta_igual() {
+        let path = std::env::temp_dir().join(format!("s2-scans-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        rusqlite::Connection::open(&path).unwrap().execute_batch(include_str!("../tests/esquema.sql")).unwrap();
+        let mut db = Db::open(&path).unwrap();
+        assert!(db.scans().is_err(), "sem a tabela, o app lê os arquivos");
+        db.open_scans().unwrap();
+        db.open_scans().unwrap();
+        let rev = db.revision();
+        let tags = |n| Some(Tags { album: "Álbum".into(), artist: String::new(), year: Some(1999), n });
+        let song = |id: &str, at, duration, cover, tags| (id.to_string(), (10, at), Info { duration, cover, tags });
+        let all = [song("a", 5, 61.25, true, tags(Some(3))), song("b", 6, 0.5, false, None), song("c", 7, 9.0, false, tags(None))];
+        db.save_scans(&all).unwrap();
+        let read = |db: &Db| db.scans().unwrap();
+        assert_eq!(read(&db), all.iter().cloned().map(|(id, at, i)| (id, (at, i))).collect());
+        db.save_scans(&[song("a", 8, 2.0, false, None)]).unwrap(); // o arquivo mudou
+        assert_eq!((read(&db).len(), read(&db)["a"].clone()), (3, ((10, 8), Info { duration: 2.0, cover: false, tags: None })));
+        assert_eq!(db.revision(), rev, "não é uma mudança para enviar");
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+    }
 }

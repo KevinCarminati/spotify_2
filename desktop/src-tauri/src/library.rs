@@ -88,8 +88,10 @@ impl Library {
     /// Lê as pastas e o banco. Com `writable`, antes reconhece arquivos renomeados por fora e dá um
     /// ID às músicas novas. `old`: aproveita durações e capas já lidas.
     pub fn read(db: &mut Db, folders: &Folders, writable: bool, old: Option<&Library>) -> Res<Library> {
+        let mut listed = HashSet::new();
         if writable {
             let files = folders.files();
+            listed = files.iter().map(|p| crate::track::norm(p)).collect();
             let moved = db.relocate(&files)?;
             crate::lyrics::follow(&moved); // a letra e a tradução vão junto
             db.register(&files)?;
@@ -100,7 +102,8 @@ impl Library {
         let mut art = db.album_art().unwrap_or_default();
         let mut loudness = db.loudness().unwrap_or_default(); // sem a tabela: nada medido
         for (id, path, when) in db.tracks()? {
-            let mut t = Track::new(id.clone(), path);
+            let here = listed.contains(&crate::track::norm(&path)) || path.is_file();
+            let mut t = Track::known(id.clone(), path, !here);
             t.loudness = loudness.remove(&id);
             t.art = art.remove(&id);
             if let Some(o) = old.and_then(|l| l.tracks.get(&id)).filter(|o| o.path == t.path && o.scanned) {

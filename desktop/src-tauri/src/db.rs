@@ -239,7 +239,10 @@ impl Db {
                 .map_err(msg)?;
             rows.collect::<Result<_, _>>().map_err(msg)?
         };
-        let (gone, here): (Vec<&Row>, Vec<&Row>) = rows.iter().partition(|r| !r.path.exists());
+        // quem apareceu na listagem das pastas existe; só falta perguntar pelos outros
+        let listed: HashSet<String> = files.iter().map(|p| norm(p)).collect();
+        let (gone, here): (Vec<&Row>, Vec<&Row>) =
+            rows.iter().partition(|r| !listed.contains(&r.key) && !r.path.exists());
         let back: Vec<&str> = here.iter().filter(|r| r.missing).map(|r| r.id.as_str()).collect();
 
         let mut found: Vec<(&str, PathBuf)> = vec![];
@@ -266,14 +269,17 @@ impl Db {
                 }
                 by_title.entry(title(&p)).or_default().push(p);
             }
+            let mut same: HashMap<_, usize> = HashMap::new(); // quantas sumidas têm cada título
+            for r in &gone {
+                *same.entry(title(&r.path)).or_default() += 1;
+            }
             let mut used = HashSet::new();
             for r in &gone {
                 let only = |v: Option<&Vec<PathBuf>>| v.filter(|v| v.len() == 1).map(|v| v[0].clone());
                 let print = r.print.0.zip(r.print.1.clone());
                 let hit = only(print.and_then(|k| by_print.get(&k))).or_else(|| {
                     let t = title(&r.path);
-                    let single = gone.iter().filter(|g| title(&g.path) == t).count() == 1;
-                    if single { only(by_title.get(&t)) } else { None }
+                    if same[&t] == 1 { only(by_title.get(&t)) } else { None }
                 });
                 if let Some(p) = hit.filter(|p| used.insert(norm(p))) {
                     found.push((&r.id, p));

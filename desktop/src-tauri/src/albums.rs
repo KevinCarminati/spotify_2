@@ -75,7 +75,8 @@ impl Db {
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS albums (id TEXT PRIMARY KEY, name TEXT NOT NULL, artist TEXT NOT NULL, \
                  year INTEGER, hand INTEGER NOT NULL, art TEXT); \
-                 CREATE TABLE IF NOT EXISTS album_tracks (track_id TEXT PRIMARY KEY, album_id TEXT NOT NULL, n INTEGER);",
+                 CREATE TABLE IF NOT EXISTS album_tracks (track_id TEXT PRIMARY KEY, album_id TEXT NOT NULL, n INTEGER); \
+                 CREATE INDEX IF NOT EXISTS album_tracks_album ON album_tracks (album_id);",
             )
             .map_err(text)?;
         // o que veio da internet, para "Esquecer os álbuns achados" (não existia na primeira versão)
