@@ -83,6 +83,16 @@ impl Queue {
         }
     }
 
+    /// A que toca quando esta acabar, sem mexer na fila. None: a fila termina aqui, ou a próxima volta
+    /// ainda vai ser embaralhada.
+    pub fn peek(&self) -> Option<&Item> {
+        if self.repeat == Repeat::One {
+            return self.current();
+        }
+        let wraps = self.repeat == Repeat::All && (!self.shuffle || self.items.len() == 1);
+        self.items.get(self.pos + 1).or_else(|| self.items.first().filter(|_| wraps))
+    }
+
     /// Avança. `auto` = a música acabou sozinha. false = a fila terminou.
     pub fn next(&mut self, auto: bool, skip_repeat_one: bool) -> bool {
         if self.items.is_empty() {
@@ -259,5 +269,23 @@ mod tests {
         assert_eq!(cur(&a), "x");
         a.remove(a.items[a.pos].key);
         assert_eq!(cur(&a), "x", "a atual não sai");
+    }
+
+    #[test]
+    fn espiar_acerta_o_que_vem() {
+        for (shuffle, repeat, n) in [(false, Repeat::Off, 4), (false, Repeat::All, 4), (true, Repeat::Off, 5), (true, Repeat::All, 5), (false, Repeat::One, 3), (true, Repeat::All, 1)] {
+            let mut q = q(n, 0);
+            q.repeat = repeat;
+            q.set_shuffle(shuffle);
+            for _ in 0..9 {
+                let want = q.peek().cloned();
+                let more = q.next(true, false);
+                match want {
+                    Some(w) => assert!(more && q.current() == Some(&w), "{shuffle} {repeat:?}"),
+                    None => assert!(!more || shuffle, "só não sabe no fim, ou antes de embaralhar de novo"),
+                }
+            }
+        }
+        assert_eq!(Queue::default().peek(), None);
     }
 }

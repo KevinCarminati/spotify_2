@@ -37,6 +37,9 @@ class Desk {
   }
 
   static Future<Desk> open() async {
+    // só uma cópia roda por vez: com o app do usuário aberto, o teste mexeria na biblioteca dele
+    final open = await Process.run('tasklist', ['/FI', 'IMAGENAME eq Gambify.exe', '/NH']);
+    if ('${open.stdout}'.contains('Gambify.exe')) throw StateError('já há um Gambify aberto; feche antes de testar');
     final p = await Process.start(exe, [],
         environment: {'USERPROFILE': profile, 'SPOTIFY2_SEM_LIXEIRA': '1', 'SINCRONIZAR_LOCAL': '1'});
     unawaited(p.stdout.drain<void>());

@@ -189,6 +189,51 @@ void main() {
     p.dispose();
   });
 
+  test('troca sem pausa: a próxima entra na lista do tocador antes do fim', () async {
+    final r = await open();
+    final p = PlayerHandler(r);
+    String q() => [p.currentTrack!.id, '|', for (final (_, t) in p.upcoming) t.id].join();
+    Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 60));
+    List<Track> t(String s) => r.resolve(s.split(''));
+    Future<void> nearEnd() async {
+      await p.seek(const Duration(minutes: 2, seconds: 50));
+      await settle();
+    }
+
+    await p.playList(t('abcd'), 0);
+    final fake = audio.last!;
+    await p.lookAhead();
+    expect(fake.count, 1, reason: 'longe do fim');
+    await nearEnd();
+    expect(fake.count, 2);
+    await p.playNext(t('e')); // a fila mudou no último instante
+    await settle();
+    expect((fake.count, q()), (2, 'a|ebcd'));
+    fake.finish();
+    await settle();
+    expect((q(), p.current.value!.id, p.mediaItem.value!.id, p.player.playing, p.position.inSeconds), ('e|bcd', 'e', 'e', true, 0));
+    await p.playNext(t('f')); // depois da emenda, "tocar a seguir" continua certo
+    expect(q(), 'e|fbcd');
+    await nearEnd();
+    p.cycleRepeat();
+    p.cycleRepeat(); // repetir esta
+    await settle();
+    fake.finish();
+    await settle();
+    expect((q(), p.position.inSeconds), ('e|fbcd', 0));
+    p.cycleRepeat();
+    await nearEnd();
+    p.setSleep(PlayerHandler.sleepAtEnd); // parar no fim: nada pode emendar
+    await settle();
+    fake.finish();
+    await settle();
+    expect((p.currentTrack!.id, p.player.playing), ('e', false));
+    await p.playList(t('ab'), 1);
+    await nearEnd();
+    expect(fake.count, 1, reason: 'a última da fila não tem próxima');
+    p.dispose();
+  });
+
   test('histórico: conta depois de 30 s ouvidos, sem as pausas', () {
     var t = Duration.zero;
     final m = Meter()..clock = () => t;

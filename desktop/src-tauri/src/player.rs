@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 
 const RELEASE_AFTER: Duration = Duration::from_secs(5);
 const SAVE_EVERY: Duration = Duration::from_secs(10);
+/// quanto antes do fim a próxima música é aberta, para entrar sem pausa
+const AHEAD: f64 = 10.0;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase")]
@@ -132,6 +134,10 @@ pub struct Engine {
     /// a música atual está carregada no `out`
     loaded: bool,
     playing: bool,
+    /// a próxima, já na fila da placa de som, e a duração dela
+    ahead: Option<(Item, f64)>,
+    /// não abriu: quem avisa é a troca normal
+    skip_ahead: Option<u32>,
     /// posição em que a música foi carregada (o rodio conta a partir daí)
     base: f64,
     duration: f64,
@@ -168,6 +174,8 @@ impl Engine {
             out: None,
             loaded: false,
             playing: false,
+            ahead: None,
+            skip_ahead: None,
             base: saved.pos.max(0.0),
             duration: 0.0,
             volume: saved.volume.clamp(0.0, 1.0),
@@ -193,6 +201,7 @@ impl Engine {
                 rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
             self.count();
+            self.crossed(); // antes do comando: ele vale para a música que está tocando agora
             match cmd {
                 Ok(Cmd::Quit(done)) => {
                     self.heard();
@@ -201,7 +210,10 @@ impl Engine {
                     let _ = done.send(());
                     return;
                 }
-                Ok(cmd) => self.handle(cmd),
+                Ok(cmd) => {
+                    self.handle(cmd);
+                    self.check_ahead();
+                }
                 Err(RecvTimeoutError::Timeout) => self.tick(),
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -244,8 +256,58 @@ impl Engine {
             } else {
                 self.advance(true, false);
             }
-        } else if self.saved_at.elapsed() > SAVE_EVERY {
-            self.save_now();
+        } else {
+            if self.saved_at.elapsed() > SAVE_EVERY {
+                self.save_now();
+            }
+            self.look_ahead();
+        }
+    }
+
+    // ------------------------------------------------------------- troca sem pausa
+    /// Perto do fim, põe a próxima na fila da placa de som: ela começa na amostra seguinte à última.
+    fn look_ahead(&mut self) {
+        if self.ahead.is_some() || self.hold || !self.loaded || self.duration <= 0.0 || self.duration - self.pos() > AHEAD {
+            return;
+        }
+        let Some(next) = self.queue.peek().filter(|i| self.skip_ahead != Some(i.key)).cloned() else { return };
+        let path = self.lib.read().unwrap().tracks.get(&next.id).map(|t| t.path.clone());
+        match path.map(|p| open(&p, 0.0)) {
+            Some(Ok((source, duration))) => {
+                self.out.as_ref().unwrap().sink.append(source);
+                self.ahead = Some((next, duration));
+            }
+            _ => self.skip_ahead = Some(next.key),
+        }
+    }
+
+    /// A placa de som já passou para a próxima? Então a fila acompanha.
+    fn crossed(&mut self) {
+        if self.ahead.is_none() || self.out.as_ref().is_none_or(|o| o.sink.len() > 1) {
+            return;
+        }
+        let (_, duration) = self.ahead.take().unwrap();
+        self.heard();
+        self.queue.next(true, false);
+        (self.duration, self.base) = (duration, 0.0);
+        self.save_now();
+        self.emit_state();
+        self.emit_queue();
+    }
+
+    /// A fila mudou depois de a próxima ser aberta: recarrega a atual do mesmo ponto, sem ela.
+    fn check_ahead(&mut self) {
+        let Some((item, _)) = &self.ahead else { return };
+        if !self.hold && self.queue.peek() == Some(item) {
+            return;
+        }
+        let pos = self.pos();
+        if !self.playing {
+            self.unload();
+        } else if let Err(e) = self.start(pos) {
+            self.halt();
+            (self.emit)(Event::Error(format!("Não deu para tocar: {e}")));
+            self.emit_state();
         }
     }
 
@@ -269,6 +331,7 @@ impl Engine {
     /// Solta o arquivo e a placa de som, guardando a posição.
     fn unload(&mut self) {
         self.base = self.pos();
+        self.ahead = None;
         self.loaded = false;
         self.out = None;
     }
@@ -292,6 +355,7 @@ impl Engine {
         out.sink = Sink::connect_new(out._device.mixer());
         out.sink.set_volume(gain);
         out.sink.append(source);
+        (self.ahead, self.skip_ahead) = (None, None);
         self.duration = duration;
         self.base = pos;
         self.loaded = true;
@@ -589,6 +653,28 @@ mod tests {
         s.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32 * 2.0
     }
 
+    /// O que sai na placa de som quando uma música emenda na outra: nem silêncio, nem trecho a menos.
+    #[test]
+    fn emenda_sem_pausa() {
+        for (a, b) in [("wav", "wav"), ("flac", "flac"), ("mp3", "mp3"), ("ogg", "ogg"), ("mp3", "flac")] {
+            let (sink, out) = Sink::new();
+            let (first, second) = (open(&sample(a), 9.0).unwrap().0, open(&sample(b), 0.0).unwrap().0);
+            let (ch, rate) = (first.channels().get() as usize, first.sample_rate().get() as usize);
+            sink.append(first);
+            sink.append(second);
+            assert_eq!(sink.len(), 2);
+            let s: Vec<f32> = out.take(rate * ch * 2).step_by(ch).collect();
+            assert_eq!(sink.len(), 1, "{a}→{b}: passou para a segunda, e a contagem mostra");
+            let (mut quiet, mut worst) = (0, 0);
+            for x in &s[rate / 10..] {
+                quiet = if x.abs() < 0.001 { quiet + 1 } else { 0 };
+                worst = worst.max(quiet);
+            }
+            let ms = worst as f32 * 1000.0 / rate as f32;
+            assert!(ms < 3.0, "{a}→{b}: {ms} ms de silêncio");
+        }
+    }
+
     #[test]
     fn quatro_formatos_tocam_e_avancam() {
         for ext in ["mp3", "flac", "ogg", "wav"] {
@@ -666,7 +752,7 @@ mod tests {
         let s = state();
         assert_eq!(s.id.as_deref(), Some("flac"), "passa sozinha para a próxima");
         let took = t.elapsed().as_secs_f32();
-        assert!((0.7..1.6).contains(&took), "acabou em {took} s");
+        assert!((0.7..1.3).contains(&took), "acabou em {took} s");
         std::thread::sleep(Duration::from_millis(700));
         tx.send(Cmd::Pause).unwrap();
         let s = state();

@@ -65,7 +65,9 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
       if (!player.playing) return;
       _count();
       saveSession();
+      lookAhead();
     });
+    player.currentIndexStream.listen(_onIndex);
     _setupSession();
   }
 
@@ -86,6 +88,70 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   void _heard() {
     final p = meter.done();
     if (p != null) unawaited(repo.history.add(p));
+  }
+
+  // ------------------------------------------------ troca sem pausa
+  // Perto do fim, a próxima música entra na lista do tocador do Android, que emenda uma na outra. As
+  // que já tocaram ficam nessa lista até a próxima vez que o usuário escolher uma música.
+  int _index = 0; // lugar da atual na lista do tocador
+  int? _ahead; // posição em [order] da próxima, já na lista do tocador
+  String? _aheadId;
+  Future<void> _work = Future.value(); // uma mudança na lista do tocador de cada vez
+
+  /// A que toca quando esta acabar (posição em [order]). null: para no fim.
+  int? _peek() {
+    if (sleep.value == sleepAtEnd || pos < 0) return null;
+    if (repeat == 2) return pos;
+    var p = pos;
+    for (var n = 0; n < order.length; n++) {
+      if (++p >= order.length) {
+        if (repeat == 0) return null;
+        p = 0;
+      }
+      if (repo.playable(items[order[p]])) return p;
+    }
+    return null;
+  }
+
+  /// Prepara a próxima, se a atual está no fim, ou desfaz o preparo se a fila mudou.
+  Future<void> lookAhead() => _work = _work.then((_) async {
+        final gen = _loadGen, want = _peek(), t = want == null ? null : items[order[want]];
+        if (_ahead != null) {
+          if (t?.id == _aheadId) {
+            _ahead = want; // só mudou de lugar na fila
+            return;
+          }
+          _ahead = null;
+          if (player.currentIndex == _index) await player.removeAudioSourceAt(_index + 1);
+        }
+        final d = player.duration;
+        if (t == null || !_loaded || d == null || d - player.position > const Duration(seconds: 30)) return;
+        await player.addAudioSource(_source(t));
+        if (gen != _loadGen) return;
+        _ahead = want;
+        _aheadId = t.id;
+      }).catchError((Object e, StackTrace st) => Log.write('preparar a próxima', e, st));
+
+  /// O tocador passou sozinho para a próxima.
+  void _onIndex(int? i) {
+    final to = _ahead;
+    if (i == null || i <= _index || to == null) return;
+    _heard();
+    _index = i;
+    _ahead = null;
+    _next = to > pos ? max(0, _next - (to - pos)) : 0;
+    pos = to;
+    final t = currentTrack!;
+    Log.write('emendou em ${t.id}');
+    current.value = t;
+    mediaItem.add(_item(t, null));
+    repo.cache.touch(t.id);
+    _loadCover(t);
+    changes.value++;
+    _count();
+    _broadcast();
+    saveSession();
+    unawaited(repo.autoFindLyrics(t));
   }
 
   Track? get currentTrack => pos >= 0 && pos < order.length ? items[order[pos]] : null;
@@ -262,6 +328,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     changes.value++;
     _broadcast();
     saveSession();
+    lookAhead();
   }
 
   // --------------------------------------------------- timer para dormir
@@ -274,6 +341,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
   void setSleep(DateTime? when) {
     _sleepTimer?.cancel();
     sleep.value = when;
+    lookAhead();
     if (when == null || when == sleepAtEnd) return;
     _sleepTimer = Timer(when.difference(DateTime.now()), () {
       sleep.value = null;
@@ -323,9 +391,13 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     mediaItem.add(_item(t, null));
     repo.cache.touch(t.id);
     _loadCover(t);
+    await _work; // uma próxima que ainda entrava na lista cairia na lista nova
+    if (gen != _loadGen) return;
     try {
       _loaded = true;
       _stopped = false;
+      _index = 0;
+      _ahead = null;
       final src = _source(t);
       Log.write('carregar ${t.id} (${src.runtimeType}, em ${at?.inSeconds ?? 0} s, play=$play)');
       await player.setAudioSource(src, initialPosition: at);
@@ -437,6 +509,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     Log.write('avançar para ${position.inSeconds} s');
     try {
       await player.seek(position);
+      lookAhead();
     } catch (e, st) {
       Log.write('falha ao avançar', e, st);
     }
@@ -478,6 +551,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     changes.value++;
     _broadcast(); // atualiza o botão na notificação
     saveSession();
+    lookAhead();
   }
 
   void cycleRepeat() {
@@ -485,6 +559,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     changes.value++;
     _broadcast();
     saveSession();
+    lookAhead();
   }
 
   /// Botões extras da notificação (repetir e aleatório).
@@ -504,6 +579,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
     changes.value++;
     _broadcast();
     saveSession();
+    lookAhead();
   }
 
   @override

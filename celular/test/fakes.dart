@@ -29,14 +29,20 @@ class FakePlayer extends AudioPlayerPlatform {
   FakePlayer(super.id);
   final _events = StreamController<PlaybackEventMessage>.broadcast();
   var _pos = Duration.zero;
+  var _index = 0, count = 0; // lugar na lista do tocador, e quantas há nela
   static const total = Duration(minutes: 3);
 
   void _emit(ProcessingStateMessage s) => _events.add(PlaybackEventMessage(
       processingState: s, updateTime: DateTime.now(), updatePosition: _pos, bufferedPosition: total, duration: total,
-      icyMetadata: null, currentIndex: 0, androidAudioSessionId: null));
+      icyMetadata: null, currentIndex: _index, androidAudioSessionId: null));
 
-  /// A música chegou ao fim.
+  /// A música chegou ao fim: emenda na próxima da lista, se houver.
   void finish() {
+    if (_index + 1 < count) {
+      _index++;
+      _pos = Duration.zero;
+      return _emit(ProcessingStateMessage.ready);
+    }
     _pos = total;
     _emit(ProcessingStateMessage.completed);
   }
@@ -46,8 +52,23 @@ class FakePlayer extends AudioPlayerPlatform {
   @override
   Future<LoadResponse> load(LoadRequest r) async {
     _pos = r.initialPosition ?? Duration.zero;
+    _index = 0;
+    count = (r.audioSourceMessage as ConcatenatingAudioSourceMessage).children.length;
     _emit(ProcessingStateMessage.ready);
     return LoadResponse(duration: total);
+  }
+
+  @override
+  Future<ConcatenatingInsertAllResponse> concatenatingInsertAll(ConcatenatingInsertAllRequest r) async {
+    count += r.children.length;
+    return ConcatenatingInsertAllResponse();
+  }
+
+  @override
+  Future<ConcatenatingRemoveRangeResponse> concatenatingRemoveRange(ConcatenatingRemoveRangeRequest r) async {
+    if (r.startIndex <= _index) throw StateError('tirou a que está tocando');
+    count -= r.endIndex - r.startIndex;
+    return ConcatenatingRemoveRangeResponse();
   }
 
   @override
