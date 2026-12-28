@@ -12,6 +12,7 @@ type Stats = { songs: Stat[]; oldest: number | null };
 
 export const DAYS = 30; // "Mais ouvidas" olha para estes últimos dias
 const TOP = 50;
+const RECENT = 20;
 const FORGOT = 90; // dias sem tocar
 const OFTEN = 3; // vezes, para contar como "já ouviu bastante"
 const DAY = 86400;
@@ -21,7 +22,7 @@ export const KINDS: { kind: Kind; name: string; rule: string }[] = [
   { kind: "new", name: "Nunca tocadas", rule: "As que ainda não tocaram desde que o histórico começou. As mais antigas na biblioteca vêm primeiro." },
   { kind: "old", name: "Esquecidas", rule: "As que você já ouviu bastante e não tocam há mais de 3 meses." },
 ];
-export const autos = value<(Record<Kind, Auto> & { oldest: number | null }) | null>(null);
+export const autos = value<(Record<Kind, Auto> & { oldest: number | null; /** as últimas ouvidas, sem repetir */ recent: string[] }) | null>(null);
 export const autoOf = (view: string) => KINDS.find((k) => view === `auto:${k.kind}`);
 
 const times = (n: number) => `${n} ${n === 1 ? "vez" : "vezes"}`;
@@ -45,6 +46,7 @@ function build({ songs, oldest }: Stats, lib: ReturnType<typeof library.get>, no
   const old = known.filter((h) => h.total >= OFTEN && h.last < now - FORGOT * DAY).sort((a, b) => a.last - b.last);
   return {
     oldest,
+    recent: [...known].sort((a, b) => b.last - a.last).slice(0, RECENT).map((h) => h.id),
     top: { ids: top.map((h) => h.id), notes: new Map(top.map((h) => [h.id, times(h.recent)])) },
     new: { ids: here.filter((id) => !heard.has(id)).reverse() },
     old: { ids: old.map((h) => h.id), notes: new Map(old.map((h) => [h.id, `há ${Math.floor((now - h.last) / DAY / 30)} meses`])) },

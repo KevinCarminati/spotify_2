@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Albums, EditAlbum, FindAlbums, Loose, useAlbums } from "./Albums";
 import { tone } from "./Art";
 import { autoOf, useAutos } from "./autos";
+import { Home, usePlaces } from "./Home";
 import { NowPlaying } from "./NowPlaying";
 import { PlayerBar } from "./PlayerBar";
 import { Search } from "./Search";
@@ -98,7 +99,7 @@ export function App() {
   const connecting = useValue(pairing);
   const sync = useValue(syncing);
   useEffect(watchPhone, []);
-  const [page, setPage] = useState<Page | null>(null);
+  const [page, setPage] = useState<Page | null>("home");
   const above = useValue(over);
   const album = useValue(defining);
   const behind = lyrics === "center" || lyrics === "full"; // a letra está por cima da lista
@@ -132,13 +133,15 @@ export function App() {
   useTint();
   useAutos();
   useAlbums();
+  usePlaces();
   useShortcuts();
   return (
     <div className="app" data-editing={edited ? "" : undefined} data-small={small || undefined} data-panel={panel || lyrics === "side" || undefined} data-lyrics={lyrics ?? undefined}
       data-dragging={dragging ? "" : undefined}>
       <Sidebar view={above.length ? "" : view} onView={go} small={small} onSmall={() => setSmall(!small)}
         page={above.length && page !== "albums" ? null : page} onPage={open} />
-      {page === "settings" ? <Settings covered={covered} />
+      {page === "home" ? <Home covered={covered} onView={go} onSound={() => open("sound")} />
+        : page === "settings" ? <Settings covered={covered} />
         : page === "search" ? <Search covered={covered} onView={go} />
         : page === "sound" ? <Sound covered={covered} onView={go} />
         : page === "albums" ? <Albums covered={covered} />
