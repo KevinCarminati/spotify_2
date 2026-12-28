@@ -17,6 +17,7 @@ dist/
 
 # notas locais de desenvolvimento (não vão para o repositório)
 NOTAS_DESENVOLVIMENTO.md
+docs/
 
 # músicas de teste e perfis temporários usados nos testes
 outras/
