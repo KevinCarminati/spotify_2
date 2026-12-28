@@ -13,7 +13,7 @@
     <!-- sem conexão aberta (http://) e sem cópia dos dados para fora do celular: a chave que
          identifica este celular para o PC não pode sair daqui -->
     <application
-        android:label="Spotify 2"
+        android:label="Gambify"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="false"

@@ -38,7 +38,7 @@ use tauri_plugin_dialog::DialogExt;
 use track::Track;
 
 /// Nome provisório: ao decidir o definitivo, trocar aqui e em tauri.conf.json.
-pub const APP_NAME: &str = "Player";
+pub const APP_NAME: &str = "Gambify";
 
 type Lib = Arc<RwLock<Library>>;
 

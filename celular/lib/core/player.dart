@@ -121,7 +121,7 @@ class PlayerHandler extends BaseAudioHandler with SeekHandler {
         id: t.id,
         title: t.label,
         artist: t.artistLabel,
-        album: source ?? 'Spotify 2',
+        album: source ?? 'Gambify',
         duration: t.duration != null ? Duration(milliseconds: (t.duration! * 1000).round()) : null,
         artUri: art,
       );

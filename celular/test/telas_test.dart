@@ -119,7 +119,7 @@ void main() {
       await wait();
     }
 
-    await tester.pumpWidget(RepaintBoundary(key: root, child: const SpotifyApp()));
+    await tester.pumpWidget(RepaintBoundary(key: root, child: const GambifyApp()));
     await wait(900);
     await shot('01-inicio');
     expect(find.text('Ouvidas recentemente'), findsOneWidget);

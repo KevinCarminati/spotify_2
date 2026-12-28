@@ -19,7 +19,7 @@ import 'package:spotify2_celular/core/repo.dart';
 
 import 'fakes.dart';
 
-const exe = '../desktop/src-tauri/target/release/app-desktop.exe';
+const exe = '../desktop/src-tauri/target/release/Gambify.exe';
 final profile = Directory('../_testes/perfil_par').absolute.path;
 
 /// O app do PC aberto, controlado pela ponte de testes.

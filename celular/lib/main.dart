@@ -49,16 +49,16 @@ Future<void> main() async {
   // volta para a música e o tempo onde parou (em pausa)
   final s = repo.phoneSession;
   if (s != null && !s.isEmpty) await player.restore(s);
-  runApp(const SpotifyApp());
+  runApp(const GambifyApp());
 }
 
-class SpotifyApp extends StatelessWidget {
-  const SpotifyApp({super.key});
+class GambifyApp extends StatelessWidget {
+  const GambifyApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Spotify 2',
+      title: 'Gambify',
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
       home: ListenableBuilder(

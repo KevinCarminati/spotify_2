@@ -9,7 +9,7 @@ use std::time::Duration;
 use unicode_normalization::UnicodeNormalization;
 
 const API: &str = "https://lrclib.net/api/search";
-const USER_AGENT: &str = "PlayerDeMusica/1.0 (player de musica local)";
+const USER_AGENT: &str = "Gambify/1.0 (player de musica local)";
 const MAX_RESPONSE: u64 = 4 * 1024 * 1024;
 const MAX_LYRICS: usize = 200_000;
 const TOLERANCE: f64 = 2.0;

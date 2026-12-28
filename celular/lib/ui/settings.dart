@@ -180,7 +180,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             // ---------------------------------------------------------- Sobre
             const _Header('Sobre'),
             const ListTile(
-              title: Text('Spotify 2 para celular'),
+              title: Text('Gambify para celular'),
               subtitle: Text('Toca as músicas copiadas do PC e as do celular.',
                   style: TextStyle(color: C.sub)),
             ),

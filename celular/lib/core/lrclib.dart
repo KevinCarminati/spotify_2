@@ -13,7 +13,7 @@ import 'models.dart';
 // máximo, campos conferidos e limpos; só o texto da busca é enviado.
 
 const _api = 'https://lrclib.net/api/search';
-const _userAgent = 'Spotify2/1.0 (player de musica local)';
+const _userAgent = 'Gambify/1.0 (player de musica local)';
 const _timeout = Duration(seconds: 10);
 const _maxResponse = 4 * 1024 * 1024;
 const _maxLyrics = 200000;
