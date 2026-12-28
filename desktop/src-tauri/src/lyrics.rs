@@ -51,15 +51,58 @@ pub fn companions(audio: &Path) -> Vec<PathBuf> {
     let langs = LANGS.iter().map(|(k, _)| translation_path(audio, k));
     std::iter::once(lyrics_path(audio)).chain(langs).collect()
 }
+/// Os arquivos de letra das pastas, listados uma vez: com muitas músicas, perguntar ao disco por cada
+/// letra e tradução possível demora, e quase nenhuma existe.
+#[derive(Default)]
+pub struct Listed(HashMap<PathBuf, Option<HashSet<String>>>);
+
+/// O que o celular precisa saber da letra de uma música.
+pub struct Facts {
+    pub lyrics: bool,
+    pub stamp: u64,
+    pub languages: Vec<&'static str>,
+}
+
+impl Listed {
+    /// Pode haver este arquivo? Sem conseguir listar a pasta: talvez.
+    fn maybe(&mut self, path: &Path) -> bool {
+        let dir = path.parent().unwrap_or(path);
+        if !self.0.contains_key(dir) {
+            let names = std::fs::read_dir(dir).ok().map(|all| {
+                let names = all.flatten().map(|f| norm(Path::new(&f.file_name())));
+                names.filter(|n| n.ends_with(".lrc")).collect()
+            });
+            self.0.insert(dir.to_path_buf(), names);
+        }
+        let name = Path::new(path.file_name().unwrap_or_default());
+        self.0[dir].as_ref().is_none_or(|names| names.contains(&norm(name)))
+    }
+
+    pub fn facts(&mut self, audio: &Path) -> Facts {
+        let all: Vec<_> = companions(audio).into_iter().map(|p| self.maybe(&p).then_some(p)).collect();
+        let there = |p: &Option<PathBuf>| p.as_ref().is_some_and(|p| p.is_file());
+        Facts {
+            lyrics: there(&all[0]),
+            stamp: stamp_of(&all),
+            languages: LANGS.iter().zip(&all[1..]).filter(|(_, p)| there(p)).map(|(l, _)| l.0).collect(),
+        }
+    }
+}
+
 /// Idiomas com tradução guardada.
 pub fn languages(audio: &Path) -> Vec<&'static str> {
     LANGS.iter().map(|l| l.0).filter(|k| translation_path(audio, k).is_file()).collect()
 }
 
-/// Muda quando a letra ou uma tradução é gravada, criada ou apagada. 0 = nada.
-pub fn stamp(audio: &Path) -> u64 {
+#[cfg(test)]
+fn stamp(audio: &Path) -> u64 {
+    stamp_of(&companions(audio).into_iter().map(Some).collect::<Vec<_>>())
+}
+/// Muda quando a letra ou uma tradução é gravada, criada ou apagada. 0 = nada. `files`: na ordem de
+/// `companions`; None = não existe.
+fn stamp_of(files: &[Option<PathBuf>]) -> u64 {
     let time = |p: &PathBuf| p.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok();
-    let all = companions(audio).into_iter().enumerate().filter_map(|(i, p)| Some((i as u64 + 1) * time(&p)?.as_millis() as u64));
+    let all = files.iter().enumerate().filter_map(|(i, p)| Some((i as u64 + 1) * time(p.as_ref()?)?.as_millis() as u64));
     all.fold(0, |a, b| (a ^ b).wrapping_mul(31)) % (1 << 52)
 }
 
@@ -307,6 +350,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// O número tem que ser o mesmo de sempre, senão o celular busca todas as letras de novo.
+    #[test]
+    fn listar_a_pasta_da_o_mesmo_que_perguntar() {
+        let d = dir("listar");
+        for f in ["A.mp3", "a.LRC", "A.pt.lrc", "B.mp3", "B.es.lrc", "C.x.mp3", "C.x.lrc", "C.lrc", "D.mp3"] {
+            std::fs::write(d.join(f), "x").unwrap();
+        }
+        std::fs::create_dir(d.join("D.lrc")).unwrap();
+        let mut listed = Listed::default();
+        for (name, lyrics, langs) in [("A", true, 1), ("B", false, 1), ("C.x", true, 0), ("D", false, 0), ("sumiu/E", false, 0)] {
+            let audio = d.join(format!("{name}.mp3"));
+            let f = listed.facts(&audio);
+            assert_eq!((f.lyrics, f.languages.len()), (lyrics, langs), "{name}");
+            assert_eq!((f.lyrics, f.stamp, f.languages), (lyrics_path(&audio).is_file(), stamp(&audio), languages(&audio)), "{name}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// Mesmos resultados do Python para os casos de tests/letras (gerado por _testes/desktop/letras.py).

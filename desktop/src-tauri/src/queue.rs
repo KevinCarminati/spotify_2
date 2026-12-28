@@ -77,8 +77,8 @@ impl Queue {
         if on {
             self.shuffle_around_current();
         } else if let Some(key) = self.current().map(|i| i.key) {
-            let base = &self.base;
-            self.items.sort_by_key(|i| base.iter().position(|k| *k == i.key));
+            let place: std::collections::HashMap<u32, usize> = self.base.iter().enumerate().map(|(n, k)| (*k, n)).collect();
+            self.items.sort_by_key(|i| place.get(&i.key).copied());
             self.pos = self.items.iter().position(|i| i.key == key).unwrap_or(0);
         }
     }

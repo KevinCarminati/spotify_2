@@ -304,6 +304,7 @@ fn library(h: &dyn Host) -> Answer {
         Ok((db.revision(), db.for_phone()?, db.playlists()?, session, db.deleted("erased")?, db.deleted("playlist")?, albums::all(db, &h.lib().read().unwrap()).ok()))
     })?;
     let lib = h.lib().read().unwrap();
+    let mut listed = lyrics::Listed::default();
     let tracks: Vec<Value> = rows
         .into_iter()
         .map(|(id, path, size, hash, gone)| {
@@ -315,14 +316,15 @@ fn library(h: &dyn Host) -> Answer {
                 let i = covers::info(&t.path);
                 (i.duration, i.cover)
             };
+            let text = (!t.missing).then(|| listed.facts(&t.path));
             json!({
                 "id": t.id, "title": t.title, "artist": t.artist, "num": t.num, "missing": t.missing, "gone": gone && t.missing,
                 "ext": t.path.extension().unwrap_or_default().to_string_lossy().to_lowercase(),
                 "size": size, "hash": hash, "duration": duration, "cover": cover,
-                "lyrics": !t.missing && lyrics::lyrics_path(&t.path).is_file(),
-                "lyricsStamp": if t.missing { 0 } else { lyrics::stamp(&t.path) },
+                "lyrics": text.as_ref().is_some_and(|x| x.lyrics),
+                "lyricsStamp": text.as_ref().map_or(0, |x| x.stamp),
                 "lufs": t.loudness.and_then(|(_, l)| l.lufs),
-                "translations": if t.missing { vec![] } else { lyrics::languages(&t.path) },
+                "translations": text.map_or(vec![], |x| x.languages),
             })
         })
         .collect();
